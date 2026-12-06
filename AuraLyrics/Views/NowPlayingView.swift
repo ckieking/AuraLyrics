@@ -436,10 +436,14 @@ struct NowPlayingView: View {
             // Auto-scrolls to current playing line when visible in viewport
             .onChange(of: monitor.currentLineIndex) { oldIndex, newIndex in
                 checkCurrentLineVisibility()
+                let wasIntroDotsActive = tracker.wasIntroInterludeActive
+                if newIndex != nil {
+                    tracker.wasIntroInterludeActive = false
+                }
                 guard monitor.activeInterlude == nil || !enableInterludeDots else { return }
                 guard let index = newIndex else { return }
-                // Let line 0 glide up naturally as the intro dots collapse without competing scroll animations.
-                if oldIndex == nil && index == 0 && tracker.visibleIndices.contains(0) {
+                // Let line 0 glide up naturally when collapsing directly from active intro dots.
+                if oldIndex == nil && index == 0 && wasIntroDotsActive && tracker.visibleIndices.contains(0) {
                     return
                 }
                 let isVisible = tracker.visibleIndices.contains(index) || index <= 1
@@ -454,6 +458,9 @@ struct NowPlayingView: View {
                 }
             }
             .onChange(of: monitor.activeInterlude) { _, newInterlude in
+                if let interlude = newInterlude, interlude.afterLineIndex == nil, enableInterludeDots {
+                    tracker.wasIntroInterludeActive = true
+                }
                 checkCurrentLineVisibility()
                 guard enableInterludeDots, let interlude = newInterlude, !tracker.isUserScrolling else { return }
                 let isVisible: Bool = {
@@ -701,6 +708,7 @@ struct NowPlayingView: View {
 
     private func scrollToTop(proxy: ScrollViewProxy) {
         tracker.visibleIndices.removeAll()
+        tracker.wasIntroInterludeActive = false
         isCurrentLineInViewport = true
         if reduceMotion {
             proxy.scrollTo("LyricsTopAnchor", anchor: .top)
@@ -717,5 +725,6 @@ private final class ViewportTracker {
     var visibleIndices: Set<Int> = []
     var isUserScrolling: Bool = false
     var scrollIdleTask: Task<Void, Never>? = nil
+    var wasIntroInterludeActive: Bool = false
 }
 

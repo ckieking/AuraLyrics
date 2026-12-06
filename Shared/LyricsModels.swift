@@ -297,31 +297,11 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
         return resultIndex
     }
 
-    /// Returns the active intro or interlude window at the given playback timestamp, or nil when singing.
-    public func activeInterlude(at currentPlaybackTimeMs: Int, globalOffsetMs: Int = 0) -> InterludeWindow? {
-        guard !lines.isEmpty else { return nil }
-        let adjustedTime = currentPlaybackTimeMs + globalOffsetMs + offsetMs
+    /// Builds an interlude window between two adjacent lines if the singing gap qualifies.
+    private func interludeWindow(after currentIndex: Int) -> InterludeWindow? {
+        guard currentIndex + 1 < lines.count else { return nil }
         let minimumInterludeGapMs = 5000
         let minimumPlainLrcStartGapMs = 8000
-
-        // Intro window before the first lyric line.
-        if adjustedTime < lines[0].timeMs {
-            guard adjustedTime >= 0, lines[0].timeMs >= minimumInterludeGapMs else {
-                return nil
-            }
-            return InterludeWindow(
-                afterLineIndex: nil,
-                nextLineIndex: 0,
-                startMs: 0,
-                endMs: lines[0].timeMs
-            )
-        }
-
-        guard let currentIndex = currentLineIndex(at: currentPlaybackTimeMs, globalOffsetMs: globalOffsetMs),
-              currentIndex + 1 < lines.count else {
-            // No interlude indicator after the final lyric line (outro).
-            return nil
-        }
 
         let currentLine = lines[currentIndex]
         let nextLine = lines[currentIndex + 1]
@@ -339,16 +319,70 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
             }
         }
 
-        guard adjustedTime >= lineEndMs && adjustedTime < nextLine.timeMs else {
-            return nil
-        }
-
         return InterludeWindow(
             afterLineIndex: currentIndex,
             nextLineIndex: currentIndex + 1,
             startMs: lineEndMs,
             endMs: nextLine.timeMs
         )
+    }
+
+    /// Returns the active intro or interlude window at the given playback timestamp, or nil when singing.
+    public func activeInterlude(at currentPlaybackTimeMs: Int, globalOffsetMs: Int = 0) -> InterludeWindow? {
+        guard !lines.isEmpty else { return nil }
+        let adjustedTime = currentPlaybackTimeMs + globalOffsetMs + offsetMs
+        let minimumIntroGapMs = 5000
+
+        // Intro window before the first lyric line.
+        if adjustedTime < lines[0].timeMs {
+            guard adjustedTime >= 0, lines[0].timeMs >= minimumIntroGapMs else {
+                return nil
+            }
+            return InterludeWindow(
+                afterLineIndex: nil,
+                nextLineIndex: 0,
+                startMs: 0,
+                endMs: lines[0].timeMs
+            )
+        }
+
+        guard let currentIndex = currentLineIndex(at: currentPlaybackTimeMs, globalOffsetMs: globalOffsetMs),
+              let window = interludeWindow(after: currentIndex) else {
+            // No interlude indicator after the final lyric line (outro).
+            return nil
+        }
+
+        guard adjustedTime >= window.startMs && adjustedTime < window.endMs else {
+            return nil
+        }
+        return window
+    }
+
+    /// Returns the next state transition timestamp in lyric-timeline milliseconds, or nil after the final line.
+    public func nextTransitionTimestampMs(
+        at currentPlaybackTimeMs: Int,
+        globalOffsetMs: Int = 0,
+        includeInterludes: Bool = true
+    ) -> Int? {
+        guard !lines.isEmpty else { return nil }
+        let adjustedTime = currentPlaybackTimeMs + globalOffsetMs + offsetMs
+
+        if adjustedTime < lines[0].timeMs {
+            return lines[0].timeMs
+        }
+
+        guard let currentIndex = currentLineIndex(at: currentPlaybackTimeMs, globalOffsetMs: globalOffsetMs),
+              currentIndex + 1 < lines.count else {
+            return nil
+        }
+
+        if includeInterludes,
+           let window = interludeWindow(after: currentIndex),
+           adjustedTime < window.startMs {
+            return window.startMs
+        }
+
+        return lines[currentIndex + 1].timeMs
     }
 }
 

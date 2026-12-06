@@ -28,7 +28,8 @@ public final class AppleMusicMonitor: ObservableObject {
     private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
     private let timerQueue = DispatchQueue(label: "com.auralyrics.monitor.timerQueue", qos: .userInteractive)
     private var timerSource: DispatchSourceTimer?
-    private var boundaryTransitionWorkItem: DispatchWorkItem?
+    private var boundaryTransitionTask: Task<Void, Never>?
+    private var boundaryTransitionGeneration: UInt64 = 0
     private var scheduledBoundaryAdjustedMs: Int?
     private var isInBackground: Bool = false
     private var lastHeartbeatTimestamp: CFTimeInterval = 0.0
@@ -145,8 +146,9 @@ public final class AppleMusicMonitor: ObservableObject {
     }
 
     private func cancelBoundaryTransition() {
-        boundaryTransitionWorkItem?.cancel()
-        boundaryTransitionWorkItem = nil
+        boundaryTransitionGeneration &+= 1
+        boundaryTransitionTask?.cancel()
+        boundaryTransitionTask = nil
         scheduledBoundaryAdjustedMs = nil
     }
 
@@ -268,13 +270,13 @@ public final class AppleMusicMonitor: ObservableObject {
                 }
             }
             anchorMediaTime = CACurrentMediaTime()
-            syncExternalEngines()
 
             if newIsPlaying {
                 LiveActivityLyricsEngine.shared.handlePlaybackResumed(track: currentTrack)
                 refreshCurrentLineIndex(forceSync: true)
             } else {
                 cancelBoundaryTransition()
+                syncExternalEngines()
                 LiveActivityLyricsEngine.shared.handlePlaybackPaused()
             }
         }
@@ -354,6 +356,7 @@ public final class AppleMusicMonitor: ObservableObject {
             let hasSignificantDrift = isPlayTimeValid && playTime > 0.5 && (abs(playTime - predictedTime) > 1.5)
 
             if isUserSeek || isInitialStart || hasSignificantDrift || anchorMediaTime == 0 {
+                cancelBoundaryTransition()
                 anchorPlaybackTimeSec = playTime
                 anchorMediaTime = now
                 currentPlaybackTimeSec = playTime
@@ -438,77 +441,60 @@ public final class AppleMusicMonitor: ObservableObject {
             }
         }
 
-        scheduleBoundaryTransitionIfNeeded(
-            accurateTimeMs: accurateTimeMs,
-            currentIndex: newIndex,
-            currentInterlude: newInterlude
-        )
+        scheduleBoundaryTransitionIfNeeded(accurateTimeMs: accurateTimeMs)
     }
 
-    /// Schedules a high-precision one-shot transition callback when an interlude or line boundary approaches within 260ms.
-    private func scheduleBoundaryTransitionIfNeeded(
-        accurateTimeMs: Int,
-        currentIndex: Int?,
-        currentInterlude: InterludeWindow?
-    ) {
+    /// Schedules a high-precision one-shot transition task when an interlude or line boundary approaches within 260ms.
+    private func scheduleBoundaryTransitionIfNeeded(accurateTimeMs: Int) {
         guard isPlaying, !currentLyrics.lines.isEmpty else {
             cancelBoundaryTransition()
             return
         }
 
-        let adjustedTime = accurateTimeMs + currentLyrics.offsetMs
-        var nextBoundaryAdjustedMs: Int? = nil
-
-        if let interlude = currentInterlude {
-            nextBoundaryAdjustedMs = interlude.endMs
-        } else if adjustedTime < currentLyrics.lines[0].timeMs {
-            nextBoundaryAdjustedMs = currentLyrics.lines[0].timeMs
-        } else if let idx = currentIndex, idx + 1 < currentLyrics.lines.count {
-            let currentLine = currentLyrics.lines[idx]
-            let nextLine = currentLyrics.lines[idx + 1]
-            let lineEndMs = min(nextLine.timeMs, currentLine.estimatedEndTimeMs)
-            let remainingGapMs = nextLine.timeMs - lineEndMs
-            let qualifiesForInterlude = isInterludeDotsEnabled
-                && remainingGapMs >= 5000
-                && (currentLine.hasExplicitEndTiming || (nextLine.timeMs - currentLine.timeMs) >= 8000)
-
-            if qualifiesForInterlude && adjustedTime < lineEndMs {
-                nextBoundaryAdjustedMs = lineEndMs
-            } else {
-                nextBoundaryAdjustedMs = nextLine.timeMs
-            }
-        }
-
-        guard let targetMs = nextBoundaryAdjustedMs else {
+        guard let targetMs = currentLyrics.nextTransitionTimestampMs(
+            at: accurateTimeMs,
+            globalOffsetMs: 0,
+            includeInterludes: isInterludeDotsEnabled
+        ) else {
             cancelBoundaryTransition()
             return
         }
 
+        let adjustedTime = accurateTimeMs + currentLyrics.offsetMs
         let delayMs = targetMs - adjustedTime
-        guard delayMs > 4 && delayMs <= 260 else {
+
+        if delayMs <= 4 {
             if scheduledBoundaryAdjustedMs != targetMs {
                 cancelBoundaryTransition()
             }
             return
         }
 
-        if scheduledBoundaryAdjustedMs == targetMs, boundaryTransitionWorkItem != nil {
+        guard delayMs <= 260 else {
+            cancelBoundaryTransition()
+            return
+        }
+
+        if scheduledBoundaryAdjustedMs == targetMs, boundaryTransitionTask != nil {
             return
         }
 
         cancelBoundaryTransition()
         scheduledBoundaryAdjustedMs = targetMs
+        let generation = boundaryTransitionGeneration
 
-        let workItem = DispatchWorkItem { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self = self, self.isPlaying else { return }
-                self.scheduledBoundaryAdjustedMs = nil
-                self.boundaryTransitionWorkItem = nil
-                self.refreshCurrentLineIndex()
+        boundaryTransitionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delayMs + 2) * 1_000_000)
+            guard let self = self,
+                  !Task.isCancelled,
+                  self.boundaryTransitionGeneration == generation,
+                  self.isPlaying else {
+                return
             }
+            self.boundaryTransitionTask = nil
+            self.scheduledBoundaryAdjustedMs = nil
+            self.refreshCurrentLineIndex()
         }
-        boundaryTransitionWorkItem = workItem
-        timerQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs + 2), execute: workItem)
     }
 
     /// Dispatches current playback and lyric state to display engines.
@@ -612,22 +598,26 @@ public final class AppleMusicMonitor: ObservableObject {
 
     // MARK: - Adjust Global Timing Offset
     public func adjustGlobalOffset(byMs: Int) {
+        cancelBoundaryTransition()
         globalOffsetMs += byMs
         refreshCurrentLineIndex(forceSync: true)
     }
 
     public func resetGlobalOffset() {
+        cancelBoundaryTransition()
         globalOffsetMs = 0
         refreshCurrentLineIndex(forceSync: true)
     }
 
     // MARK: - Refresh Interlude State
     public func refreshInterludeState() {
+        cancelBoundaryTransition()
         refreshCurrentLineIndex(forceSync: true)
     }
 
     // MARK: - Apply Custom Lyrics
     public func applyCustomLyrics(_ lyrics: SyncedLyrics) {
+        cancelBoundaryTransition()
         currentLyrics = lyrics
         refreshCurrentLineIndex(forceSync: true)
     }
