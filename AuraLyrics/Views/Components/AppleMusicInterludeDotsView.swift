@@ -25,8 +25,9 @@ public struct AppleMusicInterludeDotsView: View {
     /// Smooth collapse progress during the final 320ms before the next lyric line begins.
     private var exitProgress: Double {
         let remainingMs = endMs - currentPlaybackTimeMs
+        if remainingMs <= 0 { return 1.0 }
         let collapseWindowMs = 320.0
-        guard remainingMs >= 0 && Double(remainingMs) <= collapseWindowMs else { return 0.0 }
+        guard Double(remainingMs) < collapseWindowMs else { return 0.0 }
         let t = 1.0 - (Double(remainingMs) / collapseWindowMs)
         return t * t * (3.0 - 2.0 * t)
     }

@@ -422,10 +422,7 @@ struct NowPlayingView: View {
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                         guard !Task.isCancelled else { return }
                         tracker.isUserScrolling = false
-                        let isVisible: Bool = {
-                            guard let current = monitor.currentLineIndex else { return true }
-                            return tracker.visibleIndices.contains(current) || current <= 1
-                        }()
+                        let isVisible = isFocalRowInViewport
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                             isCurrentLineInViewport = isVisible
                             isUserScrolling = false
@@ -450,6 +447,7 @@ struct NowPlayingView: View {
                 }
             }
             .onChange(of: monitor.activeInterlude) { _, newInterlude in
+                checkCurrentLineVisibility()
                 guard enableInterludeDots, let interlude = newInterlude, !tracker.isUserScrolling else { return }
                 let isVisible: Bool = {
                     if let after = interlude.afterLineIndex {
@@ -632,15 +630,23 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Evaluates whether the active focal row (lyric line or interlude indicator) is within the visible viewport.
+    private var isFocalRowInViewport: Bool {
+        if enableInterludeDots, let interlude = monitor.activeInterlude {
+            if let after = interlude.afterLineIndex {
+                return tracker.visibleIndices.contains(after) || tracker.visibleIndices.contains(interlude.nextLineIndex)
+            }
+            return tracker.visibleIndices.contains(0)
+        }
+        guard let current = monitor.currentLineIndex else {
+            return true
+        }
+        return tracker.visibleIndices.contains(current) || current <= 1
+    }
+
     /// Checks whether current focused line is inside the visible viewport.
     private func checkCurrentLineVisibility(animated: Bool = true) {
-        guard let current = monitor.currentLineIndex else {
-            if !isCurrentLineInViewport {
-                isCurrentLineInViewport = true
-            }
-            return
-        }
-        let isVisible = tracker.visibleIndices.contains(current) || current <= 1
+        let isVisible = isFocalRowInViewport
         if isCurrentLineInViewport != isVisible {
             if animated && !reduceMotion {
                 withAnimation(.easeInOut(duration: 0.25)) {
