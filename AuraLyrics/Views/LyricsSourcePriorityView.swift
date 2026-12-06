@@ -83,7 +83,7 @@ struct LyricsSourcePriorityView: View {
             } header: {
                 Text(String(format: String(localized: "%@ 順位清單"), selectedProfile.localizedTitle))
             } footer: {
-                Text("播放此語系曲目時，系統將由上至下依序查詢已啟用的歌詞來源。點選右上角「編輯」即可拖曳排序；點選開關可停用特定來源。")
+                Text("由上至下依序查詢，點選右上角「編輯」可拖曳排序。")
             }
 
             // MARK: - Reset Priority
