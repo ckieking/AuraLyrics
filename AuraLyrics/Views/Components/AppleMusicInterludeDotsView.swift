@@ -24,24 +24,10 @@ public struct AppleMusicInterludeDotsView: View {
         return min(1.0, max(0.0, elapsed / span))
     }
 
-    /// Smooth collapse progress during the final 220ms before the next lyric line begins.
-    private var exitProgress: Double {
-        let endSec = Double(endMs) / 1000.0
-        let remainingSec = endSec - currentPlaybackTimeSec
-        if remainingSec <= 0.0 { return 1.0 }
-        let collapseWindowSec = 0.22
-        guard remainingSec < collapseWindowSec else { return 0.0 }
-        let t = 1.0 - (remainingSec / collapseWindowSec)
-        return t * t * (3.0 - 2.0 * t)
-    }
-
     public var body: some View {
-        let collapse = reduceMotion ? 0.0 : exitProgress
         let breathScale = reduceMotion
             ? 1.0
-            : (1.0 + 0.06 * sin(currentPlaybackTimeSec * (.pi * 2.0 / 1.8)))
-        let exitScale = 1.0 - 0.24 * collapse
-        let groupOpacity = 1.0 - collapse
+            : (1.0 + 0.05 * sin(currentPlaybackTimeSec * (.pi * 2.0 / 2.8)))
 
         HStack(spacing: 12) {
             ForEach(0..<3, id: \.self) { index in
@@ -49,8 +35,7 @@ public struct AppleMusicInterludeDotsView: View {
             }
         }
         .padding(.vertical, 8)
-        .scaleEffect(breathScale * exitScale, anchor: .leading)
-        .opacity(groupOpacity)
+        .scaleEffect(breathScale, anchor: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)

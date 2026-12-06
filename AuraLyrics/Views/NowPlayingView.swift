@@ -379,7 +379,8 @@ struct NowPlayingView: View {
                             .accessibilityLabel(line.text + (line.translation.map { String(format: String(localized: "，翻譯：%@"), $0) } ?? ""))
                             .accessibilityHint(isCurrent ? String(localized: "目前唱到的歌詞") : String(localized: "點擊跳轉至此句"))
                             .blur(radius: isCurrent ? 0 : rowBlur)
-                            .animation(reduceMotion || isUserScrolling ? nil : .spring(response: 0.36, dampingFraction: 0.88), value: rowOpacity)
+                            .animation(reduceMotion || isUserScrolling ? nil : .spring(response: 0.46, dampingFraction: 0.88), value: rowOpacity)
+                            .animation(reduceMotion || isUserScrolling ? nil : .spring(response: 0.46, dampingFraction: 0.88), value: isCurrent)
 
                             if enableInterludeDots, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
                                 interludeRowView(for: interlude)
@@ -408,7 +409,7 @@ struct NowPlayingView: View {
                     }
                     .padding(.top, topFocalPadding)
                     .padding(.bottom, 72)
-                    .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88), value: monitor.activeInterlude)
+                    .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.88), value: monitor.activeInterlude)
                 }
             }
             .onScrollPhaseChange { oldPhase, newPhase in
@@ -451,7 +452,7 @@ struct NowPlayingView: View {
                     if reduceMotion {
                         proxy.scrollTo(index, anchor: .center)
                     } else {
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                        withAnimation(.spring(response: 0.46, dampingFraction: 0.88)) {
                             proxy.scrollTo(index, anchor: .center)
                         }
                     }
@@ -474,7 +475,7 @@ struct NowPlayingView: View {
                 if reduceMotion {
                     proxy.scrollTo(targetID, anchor: .center)
                 } else {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                    withAnimation(.spring(response: 0.46, dampingFraction: 0.88)) {
                         proxy.scrollTo(targetID, anchor: .center)
                     }
                 }
@@ -551,7 +552,7 @@ struct NowPlayingView: View {
             }
             monitor.seek(toMs: interlude.startMs)
         }
-        .transition(.opacity.combined(with: .scale(scale: 0.78, anchor: .leading)))
+        .transition(.opacity.combined(with: .scale(scale: 0.55, anchor: .leading)))
     }
 
     /// Computes focal distance for a lyric row, accounting for active intro and interlude indicators.
