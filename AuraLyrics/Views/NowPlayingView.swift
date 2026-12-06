@@ -176,7 +176,8 @@ struct NowPlayingView: View {
                                 translationOpacity: rowTransOpacity,
                                 showTranslation: showTranslation,
                                 isPlaying: monitor.isPlaying,
-                                isSceneActive: scenePhase == .active
+                                isSceneActive: scenePhase == .active,
+                                pausedOffsetMs: (isCurrent && !monitor.isPlaying) ? monitor.globalOffsetMs : 0
                             )
                             .equatable()
                             .id(index)
@@ -210,9 +211,6 @@ struct NowPlayingView: View {
                             .onDisappear {
                                 tracker.visibleIndices.remove(index)
                             }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel(line.text + (line.translation.map { String(format: String(localized: "，翻譯：%@"), $0) } ?? ""))
-                            .accessibilityHint(isCurrent ? String(localized: "目前唱到的歌詞") : String(localized: "點擊跳轉至此句"))
                             .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: rowOpacity)
                             .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: isCurrent)
                             // Apply blur outside the spring animation block to avoid animating offscreen blur radii on every frame.
@@ -574,22 +572,14 @@ private struct LyricRowView: View, Equatable {
     let showTranslation: Bool
     let isPlaying: Bool
     let isSceneActive: Bool
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.line == rhs.line &&
-        lhs.isCurrent == rhs.isCurrent &&
-        lhs.rowOpacity == rhs.rowOpacity &&
-        lhs.translationOpacity == rhs.translationOpacity &&
-        lhs.showTranslation == rhs.showTranslation &&
-        lhs.isPlaying == rhs.isPlaying &&
-        lhs.isSceneActive == rhs.isSceneActive
-    }
+    let pausedOffsetMs: Int
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 if isCurrent {
                     TimelineView(.animation(minimumInterval: nil, paused: !isPlaying || !isSceneActive)) { _ in
+                        let _ = pausedOffsetMs
                         let currentPlayMs = AppleMusicMonitor.shared.interpolatedPlaybackTimeMs()
                         AppleMusicKaraokeText(
                             text: line.text,
@@ -620,6 +610,9 @@ private struct LyricRowView: View, Equatable {
             Spacer()
         }
         .padding(.horizontal, 20)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(line.text + (line.translation.map { String(format: String(localized: "，翻譯：%@"), $0) } ?? ""))
+        .accessibilityHint(isCurrent ? String(localized: "目前唱到的歌詞") : String(localized: "點擊跳轉至此句"))
     }
 }
 

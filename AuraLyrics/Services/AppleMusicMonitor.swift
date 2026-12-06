@@ -34,6 +34,7 @@ public final class AppleMusicMonitor: ObservableObject {
     private var scheduledBoundaryAdjustedMs: Int?
     private var isInBackground: Bool = false
     private var lastHeartbeatTimestamp: CFTimeInterval = 0.0
+    private var lastStateMutationTime: CFTimeInterval = 0.0
 
     // MARK: - Playback Timeline Clock Anchors
     private var anchorPlaybackTimeSec: TimeInterval = 0.0
@@ -128,15 +129,16 @@ public final class AppleMusicMonitor: ObservableObject {
         handlePlaybackStateChanged()
 
         stopTimer()
+        lastStateMutationTime = CACurrentMediaTime()
 
-        var tickCounter: UInt64 = 0
+        let counter = TimerTickCounter()
         let source = DispatchSource.makeTimerSource(flags: .strict, queue: timerQueue)
         source.schedule(deadline: .now(), repeating: .milliseconds(150), leeway: .milliseconds(20))
         source.setEventHandler { [weak self] in
-            tickCounter &+= 1
-            if tickCounter % 3 == 0 {
+            counter.value &+= 1
+            if counter.value % 3 == 0 {
                 // Read synchronous MediaPlayer XPC properties on timerQueue every ~450ms to keep @MainActor unblocked.
-                let snapshot = Self.readPlayerSnapshot(includeMetadata: true)
+                let snapshot = Self.readPlayerSnapshot()
                 Task { @MainActor [weak self] in
                     self?.tickWithSnapshot(snapshot)
                 }
@@ -150,7 +152,12 @@ public final class AppleMusicMonitor: ObservableObject {
         self.timerSource = source
     }
 
+    private final class TimerTickCounter: @unchecked Sendable {
+        var value: UInt64 = 0
+    }
+
     private struct MusicPlayerSnapshot: Sendable {
+        let capturedAt: CFTimeInterval
         let hasNowPlaying: Bool
         let persistentID: MPMediaEntityPersistentID
         let playbackStoreID: String
@@ -162,13 +169,17 @@ public final class AppleMusicMonitor: ObservableObject {
         let isPlaying: Bool
     }
 
-    nonisolated private static func readPlayerSnapshot(includeMetadata: Bool) -> MusicPlayerSnapshot {
+    nonisolated private static func readPlayerSnapshot() -> MusicPlayerSnapshot {
         let player = MPMusicPlayerController.systemMusicPlayer
+        let beforeRead = CACurrentMediaTime()
         let playbackTime = player.currentPlaybackTime
+        let afterRead = CACurrentMediaTime()
+        let capturedAt = (beforeRead + afterRead) * 0.5
         let isPlaying = (player.playbackState == .playing)
 
-        if includeMetadata, let nowPlaying = player.nowPlayingItem {
+        if let nowPlaying = player.nowPlayingItem {
             return MusicPlayerSnapshot(
+                capturedAt: capturedAt,
                 hasNowPlaying: true,
                 persistentID: nowPlaying.persistentID,
                 playbackStoreID: nowPlaying.playbackStoreID ?? "",
@@ -182,6 +193,7 @@ public final class AppleMusicMonitor: ObservableObject {
         }
 
         return MusicPlayerSnapshot(
+            capturedAt: capturedAt,
             hasNowPlaying: false,
             persistentID: 0,
             playbackStoreID: "",
@@ -195,6 +207,7 @@ public final class AppleMusicMonitor: ObservableObject {
     }
 
     private func stopTimer() {
+        lastStateMutationTime = CACurrentMediaTime()
         timerSource?.cancel()
         timerSource = nil
         cancelBoundaryTransition()
@@ -220,8 +233,10 @@ public final class AppleMusicMonitor: ObservableObject {
             // Preserve current track and lyrics in background when IPC returns nil.
             if isInBackground { return }
 
+            lastStateMutationTime = CACurrentMediaTime()
             lyricsFetchTask?.cancel()
             lyricsFetchTask = nil
+            isLoadingLyrics = false
             currentTrack = .placeholder
             currentLyrics = .empty
             currentLineIndex = nil
@@ -281,16 +296,17 @@ public final class AppleMusicMonitor: ObservableObject {
         let rawPlayTime = musicPlayer.currentPlaybackTime
         let validInitialPlayTime = (!rawPlayTime.isNaN && !rawPlayTime.isInfinite && rawPlayTime >= 0.0 && rawPlayTime < 3.0) ? rawPlayTime : 0.0
 
+        lastStateMutationTime = CACurrentMediaTime()
         currentPlaybackTimeSec = validInitialPlayTime
         anchorPlaybackTimeSec = validInitialPlayTime
-        anchorMediaTime = CACurrentMediaTime()
+        anchorMediaTime = lastStateMutationTime
         lastPlaybackTimeSec = validInitialPlayTime
         syncExternalEngines()
 
         lyricsFetchTask?.cancel()
+        isLoadingLyrics = true
         lyricsFetchTask = Task { [weak self] in
             guard let self = self else { return }
-            self.isLoadingLyrics = true
             let fetched = await LyricsProviderService.shared.fetchLyrics(track: newTrack)
             guard !Task.isCancelled else { return }
             if let fetched = fetched {
@@ -315,6 +331,7 @@ public final class AppleMusicMonitor: ObservableObject {
     private func handlePlaybackStateChanged() {
         let newIsPlaying = (musicPlayer.playbackState == .playing)
         if isPlaying != newIsPlaying {
+            lastStateMutationTime = CACurrentMediaTime()
             isPlaying = newIsPlaying
             let playTime = musicPlayer.currentPlaybackTime
             if !playTime.isNaN && !playTime.isInfinite && playTime >= 0 {
@@ -326,7 +343,7 @@ public final class AppleMusicMonitor: ObservableObject {
                     currentPlaybackTimeSec = playTime
                 }
             }
-            anchorMediaTime = CACurrentMediaTime()
+            anchorMediaTime = lastStateMutationTime
 
             if newIsPlaying {
                 LiveActivityLyricsEngine.shared.handlePlaybackResumed(track: currentTrack)
@@ -341,7 +358,7 @@ public final class AppleMusicMonitor: ObservableObject {
 
     // MARK: - Timeline Timer Loop
     private func tickLocalOnly() {
-        guard isPlaying else { return }
+        guard timerSource != nil, isPlaying, anchorMediaTime > 0 else { return }
         let now = CACurrentMediaTime()
         lastTickTimestamp = now
         currentPlaybackTimeSec = anchorPlaybackTimeSec + max(0, now - anchorMediaTime)
@@ -350,6 +367,8 @@ public final class AppleMusicMonitor: ObservableObject {
     }
 
     private func tickWithSnapshot(_ snapshot: MusicPlayerSnapshot) {
+        // Discard snapshots captured before monitoring stopped or before a newer MainActor state mutation (seek, track change, play/pause).
+        guard timerSource != nil, snapshot.capturedAt >= lastStateMutationTime else { return }
         let now = CACurrentMediaTime()
         lastTickTimestamp = now
 
@@ -362,7 +381,7 @@ public final class AppleMusicMonitor: ObservableObject {
 
             let isPidChanged = (pid != 0 && pid != lastPersistentID)
             let isStoreIDChanged = (!storeID.isEmpty && storeID != lastPlaybackStoreID)
-            let isInfoChanged = (!title.isEmpty && (title != currentTrack.title || artist != currentTrack.artist))
+            let isInfoChanged = (!title.isEmpty && (title != currentTrack.title || (!artist.isEmpty && artist != currentTrack.artist)))
 
             if isPidChanged || isStoreIDChanged || isInfoChanged {
                 handleTrackChanged()
@@ -402,13 +421,13 @@ public final class AppleMusicMonitor: ObservableObject {
         } else if hasFreshAdvance && !isPlaying {
             isPlaying = true
             anchorPlaybackTimeSec = playTime
-            anchorMediaTime = now
+            anchorMediaTime = snapshot.capturedAt
             LiveActivityLyricsEngine.shared.handlePlaybackResumed(track: currentTrack)
         }
 
         // 3. Playback clock advancement and drift calibration.
         if isPlaying {
-            let predictedTime = anchorPlaybackTimeSec + max(0, now - anchorMediaTime)
+            let predictedTime = anchorPlaybackTimeSec + max(0, snapshot.capturedAt - anchorMediaTime)
 
             // Align clock upon first non-zero timestamp after stream buffering.
             let isInitialStart = (anchorPlaybackTimeSec == 0 && playTime > 0.05 && playTime < 5.0 && hasFreshAdvance)
@@ -423,8 +442,8 @@ public final class AppleMusicMonitor: ObservableObject {
             if isUserSeek || isInitialStart || hasSignificantDrift || anchorMediaTime == 0 {
                 cancelBoundaryTransition()
                 anchorPlaybackTimeSec = playTime
-                anchorMediaTime = now
-                currentPlaybackTimeSec = playTime
+                anchorMediaTime = snapshot.capturedAt
+                currentPlaybackTimeSec = playTime + max(0, now - snapshot.capturedAt)
             } else {
                 // Linearly advance playback time based on CACurrentMediaTime() anchor.
                 currentPlaybackTimeSec = anchorPlaybackTimeSec + max(0, now - anchorMediaTime)
@@ -435,7 +454,7 @@ public final class AppleMusicMonitor: ObservableObject {
             if isUserSeek {
                 anchorPlaybackTimeSec = playTime
                 currentPlaybackTimeSec = playTime
-                anchorMediaTime = now
+                anchorMediaTime = snapshot.capturedAt
                 lastPlaybackTimeSec = playTime
                 updatePlaybackProgress()
                 refreshCurrentLineIndex(forceSync: true)
@@ -654,10 +673,11 @@ public final class AppleMusicMonitor: ObservableObject {
         cancelBoundaryTransition()
         let rawMs = targetLineTimeMs - globalOffsetMs - currentLyrics.offsetMs
         let targetSec = max(0.0, Double(rawMs) / 1000.0)
+        lastStateMutationTime = CACurrentMediaTime()
         musicPlayer.currentPlaybackTime = targetSec
         currentPlaybackTimeSec = targetSec
         anchorPlaybackTimeSec = targetSec
-        anchorMediaTime = CACurrentMediaTime()
+        anchorMediaTime = lastStateMutationTime
         lastPlaybackTimeSec = targetSec
         if currentTrack.duration > 0 {
             playbackProgress = min(max(targetSec / currentTrack.duration, 0.0), 1.0)
