@@ -14,12 +14,12 @@ public final class LyricsProviderService: ObservableObject {
     private let prioritySchemaVersionPrefix = "lyricsSearchPrioritySchemaVersion_"
     private let currentPrioritySchemaVersion = 4
     private let priorityLock = NSLock()
-    private var _priorityProfiles: [LyricsLanguageProfile: [LyricsSearchPriorityItem]] = [:]
+    private var lockedPriorityProfiles: [LyricsLanguageProfile: [LyricsSearchPriorityItem]] = [:]
 
     @Published public private(set) var priorityProfiles: [LyricsLanguageProfile: [LyricsSearchPriorityItem]] = [:]
 
     public var priorityItems: [LyricsSearchPriorityItem] {
-        priorityLock.withLock { _priorityProfiles[.western] } ?? LyricsSearchPriorityItem.defaultList(for: .western)
+        priorityLock.withLock { lockedPriorityProfiles[.western] } ?? LyricsSearchPriorityItem.defaultList(for: .western)
     }
 
     private init() {
@@ -69,7 +69,7 @@ public final class LyricsProviderService: ObservableObject {
                     }
                 }
                 priorityLock.withLock {
-                    self._priorityProfiles[profile] = list
+                    self.lockedPriorityProfiles[profile] = list
                 }
                 self.priorityProfiles[profile] = list
                 if didInsertNewDefaults {
@@ -85,12 +85,12 @@ public final class LyricsProviderService: ObservableObject {
     }
 
     public func priorityItems(for profile: LyricsLanguageProfile) -> [LyricsSearchPriorityItem] {
-        priorityLock.withLock { _priorityProfiles[profile] } ?? LyricsSearchPriorityItem.defaultList(for: profile)
+        priorityLock.withLock { lockedPriorityProfiles[profile] } ?? LyricsSearchPriorityItem.defaultList(for: profile)
     }
 
     public func savePriorityItems(_ items: [LyricsSearchPriorityItem], for profile: LyricsLanguageProfile) {
         priorityLock.withLock {
-            _priorityProfiles[profile] = items
+            lockedPriorityProfiles[profile] = items
         }
         if Thread.isMainThread {
             priorityProfiles[profile] = items
