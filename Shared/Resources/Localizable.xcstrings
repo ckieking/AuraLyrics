@@ -2768,6 +2768,102 @@
           }
         }
       }
+    },
+    "前奏拍點指示器": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前奏拍點指示器"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Intro rhythm indicator"
+          }
+        }
+      }
+    },
+    "間奏拍點指示器": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "間奏拍點指示器"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interlude rhythm indicator"
+          }
+        }
+      }
+    },
+    "點擊跳回前奏起點": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "點擊跳回前奏起點"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to seek to intro start"
+          }
+        }
+      }
+    },
+    "點擊跳回此段間奏起點": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "點擊跳回此段間奏起點"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to seek to interlude start"
+          }
+        }
+      }
+    },
+    "翻譯語言": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻譯語言"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Translation Language"
+          }
+        }
+      }
+    },
+    "語系分類": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "語系分類"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Language Profile"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
