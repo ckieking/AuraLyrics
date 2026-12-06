@@ -723,7 +723,7 @@ private struct NowPlayingMoreMenuButton: View {
                 }
             }
 
-            if !envDetector.isLiveContainer {
+            if !envDetector.isLiveContainer && envDetector.hasWidgetExtension {
                 Toggle(isOn: Binding(
                     get: { liveActivityEngine.isEnabled },
                     set: { enabled in

@@ -83,6 +83,7 @@ public final class PiPLyricsEngine: NSObject, ObservableObject {
             if !isPiPEnabled && isPiPActive {
                 pipController?.stopPictureInPicture()
             }
+            BackgroundKeepAliveManager.shared.refreshKeepAliveMode()
         }
     }
     @Published public var currentTheme: PiPVisualTheme = .dynamicIsland {
@@ -220,6 +221,7 @@ extension PiPLyricsEngine: AVPictureInPictureControllerDelegate {
     nonisolated public func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         Task { @MainActor in
             self.isPiPActive = true
+            BackgroundKeepAliveManager.shared.refreshKeepAliveMode()
         }
     }
 
@@ -227,13 +229,13 @@ extension PiPLyricsEngine: AVPictureInPictureControllerDelegate {
         Task { @MainActor in
             self.isPiPActive = false
             self.isPiPEnabled = false
-            pictureInPictureController.canStartPictureInPictureAutomaticallyFromInline = false
         }
     }
 
     nonisolated public func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         Task { @MainActor in
             self.isPiPActive = false
+            self.isPiPEnabled = false
             print("[PiPLyricsEngine] 啟動失敗: \(error.localizedDescription)")
         }
     }
