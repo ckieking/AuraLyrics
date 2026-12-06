@@ -224,13 +224,22 @@ struct NowPlayingView: View {
                                    !isUserScrolling,
                                    scenePhase == .active {
                                     let distance = index - target
-                                    if distance > 0 && distance <= 7 {
-                                        let lag: CGFloat = distance <= 4
-                                            ? CGFloat(distance) * 3.75
-                                            : CGFloat(8 - distance) * 3.5
-                                        let holdDuration = 0.025 + Double(distance) * 0.022
+                                    if distance > 0 && distance <= 8 {
+                                        let lag: CGFloat = {
+                                            switch distance {
+                                            case 1: return 14
+                                            case 2: return 26
+                                            case 3: return 36
+                                            case 4: return 44
+                                            case 5: return 48
+                                            case 6: return 44
+                                            case 7: return 32
+                                            default: return 18
+                                            }
+                                        }()
+                                        let holdDuration = 0.035 + Double(distance) * 0.052
                                         CubicKeyframe(lag, duration: holdDuration)
-                                        SpringKeyframe(0, duration: 0.52, spring: .init(duration: 0.52, bounce: 0.10))
+                                        SpringKeyframe(0, duration: 0.60, spring: .init(duration: 0.58, bounce: 0.12))
                                     } else if distance == 0 {
                                         SpringKeyframe(0, duration: 0.28, spring: .init(duration: 0.28, bounce: 0.04))
                                     } else {
