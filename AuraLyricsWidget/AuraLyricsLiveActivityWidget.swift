@@ -129,6 +129,19 @@ struct CompactLeadingView: View {
 
 // MARK: - Compact Trailing View
 struct CompactTrailingView: View {
+    let currentLine: String
+
+    var body: some View {
+        if #available(iOS 27.0, *) {
+            CompactTrailingAdaptiveView(currentLine: currentLine)
+        } else {
+            CompactTrailingLyricsText(currentLine: currentLine)
+        }
+    }
+}
+
+@available(iOS 27.0, *)
+private struct CompactTrailingAdaptiveView: View {
     @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
     let currentLine: String
 
@@ -139,16 +152,24 @@ struct CompactTrailingView: View {
                 .foregroundColor(.pink)
                 .padding(.trailing, 4)
         } else {
-            Text(currentLine)
-                .id(currentLine)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.trailing, 4)
-                .transition(.push(from: .bottom))
-                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
+            CompactTrailingLyricsText(currentLine: currentLine)
         }
+    }
+}
+
+private struct CompactTrailingLyricsText: View {
+    let currentLine: String
+
+    var body: some View {
+        Text(currentLine)
+            .id(currentLine)
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundColor(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.trailing, 4)
+            .transition(.push(from: .bottom))
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
     }
 }
 
