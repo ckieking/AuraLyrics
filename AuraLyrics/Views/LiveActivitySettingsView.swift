@@ -13,7 +13,7 @@ public struct LiveActivitySettingsView: View {
         Form {
             // MARK: - Main Feature Toggle
             Section {
-                Toggle("啟用即時動態與動態島歌詞", isOn: $liveActivityEngine.isEnabled)
+                Toggle("啟用即時動態", isOn: $liveActivityEngine.isEnabled)
                     .onChange(of: liveActivityEngine.isEnabled) { _, newValue in
                         if newValue {
                             liveActivityEngine.startActivity(track: monitor.currentTrack)
@@ -28,106 +28,68 @@ public struct LiveActivitySettingsView: View {
                 }
             } header: {
                 Text("功能啟用")
-            } footer: {
-                Text("開啟後，當 Apple Music 播放音樂時，動態島與即時動態將同步呈現即時滾動歌詞。")
             }
 
-            // MARK: - Dynamic Island Compact Style
-            Section {
-                NavigationLink {
-                    DynamicIslandCompactStyleSettingsView(selectedStyle: $liveActivityEngine.compactStyle)
-                } label: {
-                    HStack {
-                        Text("動態島顯示樣式")
-                        Spacer()
-                        Text(liveActivityEngine.compactStyle.title)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
+            if liveActivityEngine.isEnabled {
+                // MARK: - Appearance & Display
+                Section {
+                    NavigationLink {
+                        DynamicIslandCompactStyleSettingsView(selectedStyle: $liveActivityEngine.compactStyle)
+                    } label: {
+                        LabeledContent("動態島樣式", value: liveActivityEngine.compactStyle.title)
                     }
-                }
-            } header: {
-                Text("動態島外觀")
-            }
 
-            // MARK: - Secondary Line Mode
-            Section {
-                NavigationLink {
-                    SecondaryModeSettingsView(selectedMode: $liveActivityEngine.secondaryMode)
-                } label: {
-                    HStack {
-                        Text("副行顯示模式")
-                        Spacer()
-                        Text(liveActivityEngine.secondaryMode.title)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            } header: {
-                Text("副行資訊")
-            }
-
-            // MARK: - Pause and Resume Policy
-            Section {
-                NavigationLink {
-                    PausePolicySettingsView(selectedPolicy: $liveActivityEngine.pausePolicy)
-                } label: {
-                    HStack {
-                        Text("音樂暫停時處理方式")
-                        Spacer()
-                        Text(liveActivityEngine.pausePolicy.title)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                }
-
-                NavigationLink {
-                    ResumePolicySettingsView(selectedPolicy: $liveActivityEngine.resumePolicy)
-                } label: {
-                    HStack {
-                        Text("音樂繼續播放時處理方式")
-                        Spacer()
-                        Text(liveActivityEngine.resumePolicy.title)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            } header: {
-                Text("暫停與繼續行為")
-            } footer: {
-                Text("即時動態被關閉後可能需要重新開啟此 App 來恢復")
-            }
-
-            // MARK: - Background Sync and Location Permissions
-            Section {
-                HStack {
-                    Text("背景保活狀態")
-                    Spacer()
-                    Text(keepAlive.isRunning ? String(localized: "運作中") : String(localized: "待命中"))
-                        .foregroundColor(keepAlive.isRunning ? .green : .secondary)
-                }
-
-                HStack {
-                    Text("背景定位保活授權")
-                    Spacer()
-                    Text(locationStatusDescription(keepAlive.locationAuthorizationStatus))
-                        .foregroundColor(isLocationAuthorized ? .primary : .orange)
-                }
-
-                if !isLocationAuthorized {
-                    Button("權限設定") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
+                    Picker("副行顯示", selection: $liveActivityEngine.secondaryMode) {
+                        ForEach(LiveActivitySecondaryMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
-                    .foregroundColor(.pink)
+                } header: {
+                    Text("外觀與顯示")
                 }
-            } header: {
-                Text("系統背景運作")
-            } footer: {
-                Text("iOS 系統禁止背景音訊行程更新即時動態。AuraLyrics 透過粗略定位保活與背景任務維持即時歌詞刷新，不會收集你的隱私及資訊。")
+
+                // MARK: - Pause and Resume Policy
+                Section {
+                    Picker("暫停時", selection: $liveActivityEngine.pausePolicy) {
+                        ForEach(LiveActivityPausePolicy.allCases) { policy in
+                            Text(policy.title).tag(policy)
+                        }
+                    }
+
+                    Picker("繼續播放時", selection: $liveActivityEngine.resumePolicy) {
+                        ForEach(LiveActivityResumePolicy.allCases) { policy in
+                            Text(policy.title).tag(policy)
+                        }
+                    }
+                } header: {
+                    Text("暫停與繼續行為")
+                } footer: {
+                    Text("即時動態被關閉後可能需要重新開啟此 App 來恢復")
+                }
+
+                // MARK: - Background Sync and Location Permissions
+                Section {
+                    LabeledContent("定位權限") {
+                        Text(locationStatusDescription(keepAlive.locationAuthorizationStatus))
+                            .foregroundColor(isLocationAuthorized ? .primary : .orange)
+                    }
+
+                    if !isLocationAuthorized {
+                        Button("權限設定") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .foregroundColor(.pink)
+                    }
+                } header: {
+                    Text("系統背景運作")
+                } footer: {
+                    Text("僅用於維持背景即時歌詞刷新，不會收集或上傳位置資訊。")
+                }
             }
         }
-        .navigationTitle("即時動態與動態島")
+        .navigationTitle("即時動態")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -139,13 +101,13 @@ public struct LiveActivitySettingsView: View {
     private func locationStatusDescription(_ status: CLAuthorizationStatus) -> String {
         switch status {
         case .authorizedWhenInUse:
-            return String(localized: "僅使用期間允許")
+            return String(localized: "使用期間")
         case .authorizedAlways:
-            return String(localized: "永遠允許 (最佳)")
+            return String(localized: "永遠允許")
         case .denied, .restricted:
-            return String(localized: "從不 (無法背景更新)")
+            return String(localized: "未允許")
         case .notDetermined:
-            return String(localized: "尚未要求授權")
+            return String(localized: "尚未要求")
         @unknown default:
             return String(localized: "未知狀態")
         }
@@ -243,14 +205,9 @@ private struct DynamicIslandCompactStyleSettingsView: View {
                         selectedStyle = style
                     } label: {
                         HStack(alignment: .center, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(style.title)
-                                    .font(.body)
-                                    .foregroundColor(.primary)
-                                Text(style.description)
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                            }
+                            Text(style.title)
+                                .font(.body)
+                                .foregroundColor(.primary)
                             Spacer()
                             if selectedStyle == style {
                                 Image(systemName: "checkmark")
@@ -264,111 +221,7 @@ private struct DynamicIslandCompactStyleSettingsView: View {
                 }
             }
         }
-        .navigationTitle("動態島顯示樣式")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-// MARK: - Secondary Mode Destination
-private struct SecondaryModeSettingsView: View {
-    @Binding var selectedMode: LiveActivitySecondaryMode
-
-    var body: some View {
-        Form {
-            Section {
-                ForEach(LiveActivitySecondaryMode.allCases) { mode in
-                    Button {
-                        selectedMode = mode
-                    } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            Text(mode.title)
-                                .font(.body)
-                                .foregroundColor(.primary)
-                            Spacer()
-                            if selectedMode == mode {
-                                Image(systemName: "checkmark")
-                                    .foregroundColor(.pink)
-                                    .fontWeight(.semibold)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .navigationTitle("副行顯示設定")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-// MARK: - Pause Policy Destination
-private struct PausePolicySettingsView: View {
-    @Binding var selectedPolicy: LiveActivityPausePolicy
-
-    var body: some View {
-        Form {
-            Section {
-                ForEach(LiveActivityPausePolicy.allCases) { policy in
-                    Button {
-                        selectedPolicy = policy
-                    } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(policy.title)
-                                    .font(.body)
-                                    .foregroundColor(.primary)
-                                Text(policy.description)
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            if selectedPolicy == policy {
-                                Image(systemName: "checkmark")
-                                    .foregroundColor(.pink)
-                                    .fontWeight(.semibold)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .navigationTitle("音樂暫停時處理方式")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-// MARK: - Resume Policy Destination
-private struct ResumePolicySettingsView: View {
-    @Binding var selectedPolicy: LiveActivityResumePolicy
-
-    var body: some View {
-        Form {
-            Section {
-                ForEach(LiveActivityResumePolicy.allCases) { policy in
-                    Button {
-                        selectedPolicy = policy
-                    } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            Text(policy.title)
-                                .font(.body)
-                                .foregroundColor(.primary)
-                            Spacer()
-                            if selectedPolicy == policy {
-                                Image(systemName: "checkmark")
-                                    .foregroundColor(.pink)
-                                    .fontWeight(.semibold)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .navigationTitle("音樂繼續播放時處理方式")
+        .navigationTitle("動態島樣式")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
