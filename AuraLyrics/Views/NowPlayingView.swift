@@ -6,10 +6,6 @@ import Translation
 /// Now playing view displaying real-time synced lyrics with ambient gradient background and action buttons.
 struct NowPlayingView: View {
     @ObservedObject var monitor = AppleMusicMonitor.shared
-    @ObservedObject var envDetector = RuntimeEnvironmentDetector.shared
-    @ObservedObject var pipEngine = PiPLyricsEngine.shared
-    @ObservedObject var liveActivityEngine = LiveActivityLyricsEngine.shared
-    @ObservedObject var translationService = LyricsTranslationService.shared
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,9 +18,6 @@ struct NowPlayingView: View {
     @AppStorage("enableLyricDefocusBlur") private var enableLyricDefocusBlur = true
     @AppStorage("inactiveLyricOpacity") private var inactiveLyricOpacity = 0.10
     @AppStorage("enableInterludeDots") private var enableInterludeDots = true
-
-    /// Translation framework session configuration trigger.
-    @State private var translationConfig: TranslationSession.Configuration? = nil
 
     /// Tracks visible line indices and scroll state without triggering view body redraws.
     @State private var tracker = ViewportTracker()
@@ -48,8 +41,12 @@ struct NowPlayingView: View {
 
                 // MARK: - Top-Trailing Controls
                 HStack(spacing: 12) {
-                    pipIndependentButton
-                    moreMenuIndependentButton
+                    PiPControlButton()
+                    NowPlayingMoreMenuButton(
+                        showTranslation: $showTranslation,
+                        showSearchSheet: $showSearchSheet,
+                        showFileImporter: $showFileImporter
+                    )
                 }
                 .padding(.trailing, 20)
                 .padding(.top, 8)
@@ -57,6 +54,9 @@ struct NowPlayingView: View {
             .background {
                 // MARK: - Ambient Backdrop
                 ambientBackdrop
+            }
+            .background {
+                TranslationSyncView(showTranslation: showTranslation)
             }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showSearchSheet) {
@@ -84,156 +84,10 @@ struct NowPlayingView: View {
                     }
                 }
             }
-            .onChange(of: showTranslation) { _, isEnabled in
+            .onChange(of: showTranslation) { _, _ in
                 monitor.syncExternalEngines()
-                if isEnabled {
-                    checkAndTriggerTranslation()
-                }
-            }
-            .onChange(of: monitor.currentLyrics.id) { _, _ in
-                checkAndTriggerTranslation()
-            }
-            .onChange(of: translationService.currentTargetLanguage) { _, _ in
-                checkAndTriggerTranslation(forceTargetLanguageChange: true)
-            }
-            .translationTask(translationConfig) { session in
-                let targetId = translationService.currentTargetLanguage
-                let lyrics = monitor.currentLyrics
-                if let translated = await LyricsTranslationService.translateLyrics(lyrics, using: session, targetLanguageId: targetId) {
-                    monitor.applyTranslatedLyrics(translated)
-                }
             }
         }
-    }
-
-    /// Checks whether lyrics require translation and triggers translation session.
-    private func checkAndTriggerTranslation(forceTargetLanguageChange: Bool = false) {
-        guard showTranslation else { return }
-        let lyrics = monitor.currentLyrics
-        guard !lyrics.lines.isEmpty else { return }
-
-        let targetId = translationService.currentTargetLanguage
-
-        // Convert Simplified to Traditional Chinese directly if applicable, skipping API translation.
-        if LyricsTranslationService.isSameLanguage(lyrics: lyrics, targetLanguageId: targetId) {
-            if LyricsTranslationService.isTargetHantAndLyricsSimplified(lyrics: lyrics, targetLanguageId: targetId) {
-                var converted = LyricsTranslationService.convertLyricsToTraditional(lyrics)
-                converted.lines = converted.lines.map { line in
-                    var copy = line
-                    copy.translation = nil
-                    return copy
-                }
-                converted.translationTargetLanguage = "zh-Hant"
-                LyricsProviderService.shared.saveLyricsToCache(converted)
-                monitor.applyTranslatedLyrics(converted)
-            }
-            return
-        }
-
-        if forceTargetLanguageChange || LyricsTranslationService.shouldTranslate(lyrics: lyrics, targetLanguageId: targetId) {
-            let targetLocale = Locale.Language(identifier: targetId)
-            if translationConfig?.target != targetLocale {
-                translationConfig = .init(target: targetLocale)
-            } else {
-                translationConfig?.invalidate()
-            }
-        }
-    }
-
-    // MARK: - Picture-in-Picture Button
-    private var pipIndependentButton: some View {
-        let isPiPOn = pipEngine.isPiPActive || pipEngine.isPiPEnabled
-        let buttonDiameter: CGFloat = 40
-
-        return Button {
-            pipEngine.togglePiP()
-        } label: {
-            ZStack {
-                Image(systemName: isPiPOn ? "pip.exit" : "pip.enter")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white)
-            }
-            .frame(width: buttonDiameter, height: buttonDiameter)
-            .liquidGlassCircle(isActive: isPiPOn, activeTint: .pink)
-            .contentShape(Circle())
-        }
-        .buttonStyle(LiquidSpringButtonStyle(scaleAmount: 0.90))
-        .sensoryFeedback(.impact(weight: .medium), trigger: isPiPOn)
-        .accessibilityLabel(isPiPOn ? String(localized: "關閉子母畫面 (PiP)") : String(localized: "開啟子母畫面 (PiP)"))
-    }
-
-    // MARK: - More Options Menu
-    private var moreMenuIndependentButton: some View {
-        let buttonDiameter: CGFloat = 40
-
-        return Menu {
-            // Bilingual lyrics toggle
-            Toggle(isOn: $showTranslation) {
-                Text("雙語歌詞")
-            }
-
-            // Target language selection menu
-            if showTranslation && !translationService.availableLanguages.isEmpty {
-                Menu {
-                    Picker("翻譯語言", selection: $translationService.currentTargetLanguage) {
-                        ForEach(translationService.availableLanguages) { lang in
-                            Text(lang.displayName).tag(lang.identifier)
-                        }
-                    }
-                } label: {
-                    Label(
-                        String(format: String(localized: "翻譯語言：%@"), currentLanguageDisplayName),
-                        systemImage: "character.bubble"
-                    )
-                }
-            }
-
-            // Live Activity toggle
-            if !envDetector.isLiveContainer {
-                Toggle(isOn: Binding(
-                    get: { liveActivityEngine.isEnabled },
-                    set: { enabled in
-                        liveActivityEngine.isEnabled = enabled
-                        if enabled {
-                            liveActivityEngine.startActivity(track: monitor.currentTrack)
-                            monitor.syncExternalEngines()
-                        }
-                    }
-                )) {
-                    Text("即時動態與動態島")
-                }
-            }
-
-            Divider()
-
-            Button {
-                showSearchSheet = true
-            } label: {
-                Label("線上搜尋歌詞", systemImage: "magnifyingglass")
-            }
-
-            Button {
-                showFileImporter = true
-            } label: {
-                Label("匯入本地 .lrc", systemImage: "square.and.arrow.down")
-            }
-        } label: {
-            ZStack {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white)
-            }
-            .frame(width: buttonDiameter, height: buttonDiameter)
-            .liquidGlassCircle(isActive: false)
-            .contentShape(Circle())
-        }
-        .buttonStyle(LiquidSpringButtonStyle(scaleAmount: 0.90))
-        .accessibilityLabel(String(localized: "更多歌詞操作選項"))
-    }
-
-    private var currentLanguageDisplayName: String {
-        let currentId = translationService.currentTargetLanguage
-        return translationService.availableLanguages.first(where: { $0.identifier == currentId })?.displayName ?? currentId
     }
 
     // MARK: - Ambient Backdrop
@@ -312,42 +166,20 @@ struct NowPlayingView: View {
                             let isInterludeActive = enableInterludeDots && (monitor.activeInterlude != nil)
                             let isCurrent = !isInterludeActive && (index == monitor.currentLineIndex)
                             let rowOpacity = lyricOpacity(for: index)
+                            let rowTransOpacity = translationOpacity(for: index)
                             let rowBlur = defocusBlurRadius(for: index)
 
-                            HStack(alignment: .top, spacing: 0) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    if isCurrent {
-                                        TimelineView(.animation(minimumInterval: nil, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
-                                            let currentPlayMs = monitor.interpolatedPlaybackTimeMs()
-                                            AppleMusicKaraokeText(
-                                                text: line.text,
-                                                syllables: line.syllables,
-                                                isCurrent: true,
-                                                currentPlaybackTimeMs: currentPlayMs
-                                            )
-                                        }
-                                        .transition(.identity)
-                                    } else {
-                                        AppleMusicKaraokeText(
-                                            text: line.text,
-                                            syllables: line.syllables,
-                                            isCurrent: false,
-                                            currentPlaybackTimeMs: 0,
-                                            opacity: rowOpacity
-                                        )
-                                        .transition(.identity)
-                                    }
-
-                                    if showTranslation, let trans = line.translation, !trans.isEmpty {
-                                        Text(trans)
-                                            .font(.system(size: 16, weight: .medium, design: .default))
-                                            .foregroundColor(isCurrent ? .pink : Color.white.opacity(translationOpacity(for: index)))
-                                    }
-                                }
-                                .fixedSize(horizontal: false, vertical: true)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 20)
+                            LyricRowView(
+                                line: line,
+                                isCurrent: isCurrent,
+                                rowOpacity: rowOpacity,
+                                translationOpacity: rowTransOpacity,
+                                showTranslation: showTranslation,
+                                isPlaying: monitor.isPlaying,
+                                isSceneActive: scenePhase == .active,
+                                pausedOffsetMs: (isCurrent && !monitor.isPlaying) ? monitor.globalOffsetMs : 0
+                            )
+                            .equatable()
                             .id(index)
                             .contentShape(Rectangle())
                             .onTapGesture {
@@ -379,12 +211,11 @@ struct NowPlayingView: View {
                             .onDisappear {
                                 tracker.visibleIndices.remove(index)
                             }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel(line.text + (line.translation.map { String(format: String(localized: "，翻譯：%@"), $0) } ?? ""))
-                            .accessibilityHint(isCurrent ? String(localized: "目前唱到的歌詞") : String(localized: "點擊跳轉至此句"))
-                            .blur(radius: isCurrent ? 0 : rowBlur)
                             .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: rowOpacity)
                             .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: isCurrent)
+                            // Apply blur outside the spring animation block to avoid animating offscreen blur radii on every frame.
+                            .blur(radius: isCurrent ? 0 : rowBlur)
+                            .animation(nil, value: rowBlur)
 
                             if enableInterludeDots, monitor.isInterludeRowVisible, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
                                 interludeRowView(for: interlude)
@@ -494,7 +325,6 @@ struct NowPlayingView: View {
             // Force scroll to current line on appear
             .onAppear {
                 updateCachedArtwork()
-                checkAndTriggerTranslation()
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 120_000_000)
                     guard !Task.isCancelled else { return }
@@ -731,5 +561,233 @@ private final class ViewportTracker {
     var isUserScrolling: Bool = false
     var scrollIdleTask: Task<Void, Never>? = nil
     var wasIntroInterludeActive: Bool = false
+}
+
+/// Equatable lyric row isolating TimelineView and text layout diffing per line.
+private struct LyricRowView: View, Equatable {
+    let line: LyricLine
+    let isCurrent: Bool
+    let rowOpacity: Double
+    let translationOpacity: Double
+    let showTranslation: Bool
+    let isPlaying: Bool
+    let isSceneActive: Bool
+    let pausedOffsetMs: Int
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                if isCurrent {
+                    TimelineView(.animation(minimumInterval: nil, paused: !isPlaying || !isSceneActive)) { _ in
+                        let _ = pausedOffsetMs
+                        let currentPlayMs = AppleMusicMonitor.shared.interpolatedPlaybackTimeMs()
+                        AppleMusicKaraokeText(
+                            text: line.text,
+                            syllables: line.syllables,
+                            isCurrent: true,
+                            currentPlaybackTimeMs: currentPlayMs
+                        )
+                    }
+                    .transition(.identity)
+                } else {
+                    AppleMusicKaraokeText(
+                        text: line.text,
+                        syllables: line.syllables,
+                        isCurrent: false,
+                        currentPlaybackTimeMs: 0,
+                        opacity: rowOpacity
+                    )
+                    .transition(.identity)
+                }
+
+                if showTranslation, let trans = line.translation, !trans.isEmpty {
+                    Text(trans)
+                        .font(.system(size: 16, weight: .medium, design: .default))
+                        .foregroundColor(isCurrent ? .pink : Color.white.opacity(translationOpacity))
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(line.text + (line.translation.map { String(format: String(localized: "，翻譯：%@"), $0) } ?? ""))
+        .accessibilityHint(isCurrent ? String(localized: "目前唱到的歌詞") : String(localized: "點擊跳轉至此句"))
+    }
+}
+
+/// Isolated PiP toggle button observing only PiPLyricsEngine.
+private struct PiPControlButton: View {
+    @ObservedObject private var pipEngine = PiPLyricsEngine.shared
+
+    var body: some View {
+        let isPiPOn = pipEngine.isPiPActive || pipEngine.isPiPEnabled
+        let buttonDiameter: CGFloat = 40
+
+        Button {
+            pipEngine.togglePiP()
+        } label: {
+            ZStack {
+                Image(systemName: isPiPOn ? "pip.exit" : "pip.enter")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+            .frame(width: buttonDiameter, height: buttonDiameter)
+            .liquidGlassCircle(isActive: isPiPOn, activeTint: .pink)
+            .contentShape(Circle())
+        }
+        .buttonStyle(LiquidSpringButtonStyle(scaleAmount: 0.90))
+        .sensoryFeedback(.impact(weight: .medium), trigger: isPiPOn)
+        .accessibilityLabel(isPiPOn ? String(localized: "關閉子母畫面 (PiP)") : String(localized: "開啟子母畫面 (PiP)"))
+    }
+}
+
+/// Isolated more-options menu observing environment, Live Activity, and translation services without redrawing lyrics.
+private struct NowPlayingMoreMenuButton: View {
+    @ObservedObject private var envDetector = RuntimeEnvironmentDetector.shared
+    @ObservedObject private var liveActivityEngine = LiveActivityLyricsEngine.shared
+    @ObservedObject private var translationService = LyricsTranslationService.shared
+
+    @Binding var showTranslation: Bool
+    @Binding var showSearchSheet: Bool
+    @Binding var showFileImporter: Bool
+
+    var body: some View {
+        let buttonDiameter: CGFloat = 40
+
+        Menu {
+            Toggle(isOn: $showTranslation) {
+                Text("雙語歌詞")
+            }
+
+            if showTranslation && !translationService.availableLanguages.isEmpty {
+                Menu {
+                    Picker("翻譯語言", selection: $translationService.currentTargetLanguage) {
+                        ForEach(translationService.availableLanguages) { lang in
+                            Text(lang.displayName).tag(lang.identifier)
+                        }
+                    }
+                } label: {
+                    Label(
+                        String(format: String(localized: "翻譯語言：%@"), currentLanguageDisplayName),
+                        systemImage: "character.bubble"
+                    )
+                }
+            }
+
+            if !envDetector.isLiveContainer {
+                Toggle(isOn: Binding(
+                    get: { liveActivityEngine.isEnabled },
+                    set: { enabled in
+                        liveActivityEngine.isEnabled = enabled
+                        if enabled {
+                            let monitor = AppleMusicMonitor.shared
+                            liveActivityEngine.startActivity(track: monitor.currentTrack)
+                            monitor.syncExternalEngines()
+                        }
+                    }
+                )) {
+                    Text("即時動態與動態島")
+                }
+            }
+
+            Divider()
+
+            Button {
+                showSearchSheet = true
+            } label: {
+                Label("線上搜尋歌詞", systemImage: "magnifyingglass")
+            }
+
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("匯入本地 .lrc", systemImage: "square.and.arrow.down")
+            }
+        } label: {
+            ZStack {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+            .frame(width: buttonDiameter, height: buttonDiameter)
+            .liquidGlassCircle(isActive: false)
+            .contentShape(Circle())
+        }
+        .buttonStyle(LiquidSpringButtonStyle(scaleAmount: 0.90))
+        .accessibilityLabel(String(localized: "更多歌詞操作選項"))
+    }
+
+    private var currentLanguageDisplayName: String {
+        let currentId = translationService.currentTargetLanguage
+        return translationService.availableLanguages.first(where: { $0.identifier == currentId })?.displayName ?? currentId
+    }
+}
+
+/// Isolated translation task coordinator observing LyricsTranslationService without redrawing NowPlayingView.
+private struct TranslationSyncView: View {
+    @ObservedObject private var monitor = AppleMusicMonitor.shared
+    @ObservedObject private var translationService = LyricsTranslationService.shared
+
+    let showTranslation: Bool
+    @State private var translationConfig: TranslationSession.Configuration? = nil
+
+    var body: some View {
+        Color.clear
+            .onAppear {
+                checkAndTriggerTranslation()
+            }
+            .onChange(of: showTranslation) { _, isEnabled in
+                if isEnabled {
+                    checkAndTriggerTranslation()
+                }
+            }
+            .onChange(of: monitor.currentLyrics.id) { _, _ in
+                checkAndTriggerTranslation()
+            }
+            .onChange(of: translationService.currentTargetLanguage) { _, _ in
+                checkAndTriggerTranslation(forceTargetLanguageChange: true)
+            }
+            .translationTask(translationConfig) { session in
+                let targetId = translationService.currentTargetLanguage
+                let lyrics = monitor.currentLyrics
+                if let translated = await LyricsTranslationService.translateLyrics(lyrics, using: session, targetLanguageId: targetId) {
+                    monitor.applyTranslatedLyrics(translated)
+                }
+            }
+    }
+
+    private func checkAndTriggerTranslation(forceTargetLanguageChange: Bool = false) {
+        guard showTranslation else { return }
+        let lyrics = monitor.currentLyrics
+        guard !lyrics.lines.isEmpty else { return }
+
+        let targetId = translationService.currentTargetLanguage
+
+        // Convert Simplified to Traditional Chinese directly if applicable, skipping API translation.
+        if LyricsTranslationService.isSameLanguage(lyrics: lyrics, targetLanguageId: targetId) {
+            if LyricsTranslationService.isTargetHantAndLyricsSimplified(lyrics: lyrics, targetLanguageId: targetId) {
+                var converted = LyricsTranslationService.convertLyricsToTraditional(lyrics)
+                converted.lines = converted.lines.map { line in
+                    var copy = line
+                    copy.translation = nil
+                    return copy
+                }
+                converted.translationTargetLanguage = "zh-Hant"
+                LyricsProviderService.shared.saveLyricsToCache(converted)
+                monitor.applyTranslatedLyrics(converted)
+            }
+            return
+        }
+
+        if forceTargetLanguageChange || LyricsTranslationService.shouldTranslate(lyrics: lyrics, targetLanguageId: targetId) {
+            let targetLocale = Locale.Language(identifier: targetId)
+            if translationConfig?.target != targetLocale {
+                translationConfig = .init(target: targetLocale)
+            } else {
+                translationConfig?.invalidate()
+            }
+        }
+    }
 }
 
