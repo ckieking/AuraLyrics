@@ -98,7 +98,6 @@ public struct AmbientGradientBackground: View {
     private var meshGradientView: some View {
         let p1X: Float = animateMesh ? 0.42 : 0.58
         let p1Y: Float = animateMesh ? 0.45 : 0.55
-        let p2X: Float = animateMesh ? 0.85 : 0.78
         let p2Y: Float = animateMesh ? 0.20 : 0.28
 
         return MeshGradient(
@@ -106,7 +105,7 @@ public struct AmbientGradientBackground: View {
             height: 3,
             points: [
                 SIMD2<Float>(0.0, 0.0), SIMD2<Float>(0.5, 0.0), SIMD2<Float>(1.0, 0.0),
-                SIMD2<Float>(0.0, 0.5), SIMD2<Float>(p1X, p1Y), SIMD2<Float>(p2X, p2Y),
+                SIMD2<Float>(0.0, 0.5), SIMD2<Float>(p1X, p1Y), SIMD2<Float>(1.0, p2Y),
                 SIMD2<Float>(0.0, 1.0), SIMD2<Float>(0.5, 1.0), SIMD2<Float>(1.0, 1.0)
             ],
             colors: [
