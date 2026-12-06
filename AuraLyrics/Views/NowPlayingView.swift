@@ -21,6 +21,7 @@ struct NowPlayingView: View {
     @AppStorage("showBilingualLyrics") private var showTranslation = true
     @AppStorage("enableLyricDefocusBlur") private var enableLyricDefocusBlur = true
     @AppStorage("inactiveLyricOpacity") private var inactiveLyricOpacity = 0.10
+    @AppStorage("enableInterludeDots") private var enableInterludeDots = true
 
     /// Translation framework session configuration trigger.
     @State private var translationConfig: TranslationSession.Configuration? = nil
@@ -36,6 +37,8 @@ struct NowPlayingView: View {
 
     /// Extracted artwork color palette for ambient gradient backdrop.
     @State private var currentPalette: ArtworkPalette = .fallback
+
+    private static let lyricSpring = Animation.spring(response: 0.34, dampingFraction: 0.88)
 
     var body: some View {
         NavigationStack {
@@ -245,8 +248,11 @@ struct NowPlayingView: View {
 
     // MARK: - Lyrics Scroll View
     private var lyricsScrollView: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
+        GeometryReader { geo in
+            let topFocalPadding = max(140, geo.size.height * 0.22)
+
+            ScrollViewReader { proxy in
+                ScrollView {
                 // Top scroll anchor
                 Color.clear
                     .frame(height: 1)
@@ -298,15 +304,20 @@ struct NowPlayingView: View {
                     .padding(.vertical, 100)
                 } else {
                     LazyVStack(spacing: 26) {
+                        if enableInterludeDots, monitor.isInterludeRowVisible, let interlude = monitor.activeInterlude, interlude.afterLineIndex == nil {
+                            interludeRowView(for: interlude)
+                        }
+
                         ForEach(Array(monitor.currentLyrics.lines.enumerated()), id: \.element.id) { index, line in
-                            let isCurrent = (index == monitor.currentLineIndex)
+                            let isInterludeActive = enableInterludeDots && (monitor.activeInterlude != nil)
+                            let isCurrent = !isInterludeActive && (index == monitor.currentLineIndex)
                             let rowOpacity = lyricOpacity(for: index)
                             let rowBlur = defocusBlurRadius(for: index)
 
                             HStack(alignment: .top, spacing: 0) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     if isCurrent {
-                                        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
+                                        TimelineView(.animation(minimumInterval: nil, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
                                             let currentPlayMs = monitor.interpolatedPlaybackTimeMs()
                                             AppleMusicKaraokeText(
                                                 text: line.text,
@@ -315,6 +326,7 @@ struct NowPlayingView: View {
                                                 currentPlaybackTimeMs: currentPlayMs
                                             )
                                         }
+                                        .transition(.identity)
                                     } else {
                                         AppleMusicKaraokeText(
                                             text: line.text,
@@ -323,6 +335,7 @@ struct NowPlayingView: View {
                                             currentPlaybackTimeMs: 0,
                                             opacity: rowOpacity
                                         )
+                                        .transition(.identity)
                                     }
 
                                     if showTranslation, let trans = line.translation, !trans.isEmpty {
@@ -359,6 +372,9 @@ struct NowPlayingView: View {
                             }
                             .onAppear {
                                 tracker.visibleIndices.insert(index)
+                                if !tracker.isUserScrolling && !isCurrentLineInViewport && isFocalRowInViewport {
+                                    isCurrentLineInViewport = true
+                                }
                             }
                             .onDisappear {
                                 tracker.visibleIndices.remove(index)
@@ -367,7 +383,12 @@ struct NowPlayingView: View {
                             .accessibilityLabel(line.text + (line.translation.map { String(format: String(localized: "，翻譯：%@"), $0) } ?? ""))
                             .accessibilityHint(isCurrent ? String(localized: "目前唱到的歌詞") : String(localized: "點擊跳轉至此句"))
                             .blur(radius: isCurrent ? 0 : rowBlur)
-                            .animation(reduceMotion || isUserScrolling ? nil : .easeInOut(duration: 0.35), value: rowOpacity)
+                            .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: rowOpacity)
+                            .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: isCurrent)
+
+                            if enableInterludeDots, monitor.isInterludeRowVisible, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
+                                interludeRowView(for: interlude)
+                            }
                         }
 
                         // MARK: - Song Credits
@@ -390,8 +411,9 @@ struct NowPlayingView: View {
                             .padding(.bottom, 48)
                         }
                     }
-                    .padding(.top, 60)
+                    .padding(.top, topFocalPadding)
                     .padding(.bottom, 72)
+                    .animation(reduceMotion ? nil : Self.lyricSpring, value: monitor.isInterludeRowVisible)
                 }
             }
             .onScrollPhaseChange { oldPhase, newPhase in
@@ -408,10 +430,7 @@ struct NowPlayingView: View {
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                         guard !Task.isCancelled else { return }
                         tracker.isUserScrolling = false
-                        let isVisible: Bool = {
-                            guard let current = monitor.currentLineIndex else { return true }
-                            return tracker.visibleIndices.contains(current) || current <= 1
-                        }()
+                        let isVisible = isFocalRowInViewport
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                             isCurrentLineInViewport = isVisible
                             isUserScrolling = false
@@ -420,17 +439,48 @@ struct NowPlayingView: View {
                 }
             }
             // Auto-scrolls to current playing line when visible in viewport
-            .onChange(of: monitor.currentLineIndex) { _, newIndex in
+            .onChange(of: monitor.currentLineIndex) { oldIndex, newIndex in
                 checkCurrentLineVisibility()
+                let wasIntroDotsActive = tracker.wasIntroInterludeActive
+                if newIndex != nil {
+                    tracker.wasIntroInterludeActive = false
+                }
+                guard monitor.activeInterlude == nil || !enableInterludeDots else { return }
                 guard let index = newIndex else { return }
+                // Let line 0 glide up naturally when collapsing directly from active intro dots.
+                if oldIndex == nil && index == 0 && wasIntroDotsActive && tracker.visibleIndices.contains(0) {
+                    return
+                }
                 let isVisible = tracker.visibleIndices.contains(index) || index <= 1
                 if isVisible && !tracker.isUserScrolling {
                     if reduceMotion {
                         proxy.scrollTo(index, anchor: .center)
                     } else {
-                        withAnimation(.easeInOut(duration: 0.35)) {
+                        withAnimation(Self.lyricSpring) {
                             proxy.scrollTo(index, anchor: .center)
                         }
+                    }
+                }
+            }
+            .onChange(of: monitor.activeInterlude) { _, newInterlude in
+                if let interlude = newInterlude, interlude.afterLineIndex == nil, enableInterludeDots {
+                    tracker.wasIntroInterludeActive = true
+                }
+                checkCurrentLineVisibility()
+                guard enableInterludeDots, let interlude = newInterlude, !tracker.isUserScrolling else { return }
+                let isVisible: Bool = {
+                    if let after = interlude.afterLineIndex {
+                        return tracker.visibleIndices.contains(after) || isCurrentLineInViewport
+                    }
+                    return tracker.visibleIndices.contains(0) || isCurrentLineInViewport
+                }()
+                guard isVisible else { return }
+                let targetID = interludeScrollID(for: interlude)
+                if reduceMotion {
+                    proxy.scrollTo(targetID, anchor: .center)
+                } else {
+                    withAnimation(Self.lyricSpring) {
+                        proxy.scrollTo(targetID, anchor: .center)
                     }
                 }
             }
@@ -467,7 +517,60 @@ struct NowPlayingView: View {
                     }
                 }
             }
+            }
         }
+    }
+
+    private func interludeScrollID(for interlude: InterludeWindow) -> String {
+        if let after = interlude.afterLineIndex {
+            return "Interlude_\(after)"
+        }
+        return "Interlude_Intro"
+    }
+
+    private func interludeRowView(for interlude: InterludeWindow) -> some View {
+        HStack(alignment: .center, spacing: 0) {
+            TimelineView(.animation(minimumInterval: nil, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
+                AppleMusicInterludeDotsView(
+                    startMs: interlude.startMs,
+                    endMs: interlude.visualCollapseStartMs,
+                    currentPlaybackTimeSec: monitor.interpolatedPlaybackTimeSec() + Double(monitor.currentLyrics.offsetMs) / 1000.0,
+                    isIntro: interlude.afterLineIndex == nil
+                )
+            }
+            Spacer()
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.55, anchor: .leading)))
+        .padding(.horizontal, 20)
+        .id(interludeScrollID(for: interlude))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            tracker.scrollIdleTask?.cancel()
+            tracker.scrollIdleTask = nil
+            tracker.isUserScrolling = false
+            isCurrentLineInViewport = true
+            if isUserScrolling {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    isUserScrolling = false
+                }
+            }
+            monitor.seek(toMs: interlude.startMs)
+        }
+    }
+
+    /// Computes focal distance for a lyric row, accounting for active intro and interlude indicators.
+    private func focusDistance(for index: Int) -> Int? {
+        if enableInterludeDots, let interlude = monitor.activeInterlude {
+            if let after = interlude.afterLineIndex {
+                return (index <= after) ? (after - index + 1) : (index - after)
+            }
+            return index + 1
+        }
+        guard let current = monitor.currentLineIndex else {
+            return nil
+        }
+        return abs(index - current)
     }
 
     /// Calculates defocus blur radius based on distance from current focused line.
@@ -475,10 +578,9 @@ struct NowPlayingView: View {
         guard enableLyricDefocusBlur, !reduceTransparency, !isUserScrolling, isCurrentLineInViewport, scenePhase == .active else {
             return 0.0
         }
-        guard let current = monitor.currentLineIndex else {
+        guard let distance = focusDistance(for: index) else {
             return 0.0
         }
-        let distance = abs(index - current)
         switch distance {
         case 0:
             return 0.0  // Current active line remains sharp
@@ -493,10 +595,9 @@ struct NowPlayingView: View {
 
     /// Calculates opacity based on distance from current focused line.
     private func lyricOpacity(for index: Int) -> Double {
-        guard let current = monitor.currentLineIndex else {
+        guard let distance = focusDistance(for: index) else {
             return reduceTransparency ? 0.70 : 0.40
         }
-        let distance = abs(index - current)
         if distance == 0 {
             return 1.0
         }
@@ -522,10 +623,9 @@ struct NowPlayingView: View {
 
     /// Calculates translation text opacity based on distance from current line.
     private func translationOpacity(for index: Int) -> Double {
-        guard let current = monitor.currentLineIndex else {
+        guard let distance = focusDistance(for: index) else {
             return reduceTransparency ? 0.75 : 0.45
         }
-        let distance = abs(index - current)
         if distance == 0 {
             return 1.0
         }
@@ -549,15 +649,23 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Evaluates whether the active focal row (lyric line or interlude indicator) is within the visible viewport.
+    private var isFocalRowInViewport: Bool {
+        if enableInterludeDots, let interlude = monitor.activeInterlude {
+            if let after = interlude.afterLineIndex {
+                return tracker.visibleIndices.contains(after) || tracker.visibleIndices.contains(interlude.nextLineIndex)
+            }
+            return tracker.visibleIndices.contains(0)
+        }
+        guard let current = monitor.currentLineIndex else {
+            return true
+        }
+        return tracker.visibleIndices.contains(current) || current <= 1
+    }
+
     /// Checks whether current focused line is inside the visible viewport.
     private func checkCurrentLineVisibility(animated: Bool = true) {
-        guard let current = monitor.currentLineIndex else {
-            if !isCurrentLineInViewport {
-                isCurrentLineInViewport = true
-            }
-            return
-        }
-        let isVisible = tracker.visibleIndices.contains(current) || current <= 1
+        let isVisible = isFocalRowInViewport
         if isCurrentLineInViewport != isVisible {
             if animated && !reduceMotion {
                 withAnimation(.easeInOut(duration: 0.25)) {
@@ -605,6 +713,7 @@ struct NowPlayingView: View {
 
     private func scrollToTop(proxy: ScrollViewProxy) {
         tracker.visibleIndices.removeAll()
+        tracker.wasIntroInterludeActive = false
         isCurrentLineInViewport = true
         if reduceMotion {
             proxy.scrollTo("LyricsTopAnchor", anchor: .top)
@@ -621,5 +730,6 @@ private final class ViewportTracker {
     var visibleIndices: Set<Int> = []
     var isUserScrolling: Bool = false
     var scrollIdleTask: Task<Void, Never>? = nil
+    var wasIntroInterludeActive: Bool = false
 }
 

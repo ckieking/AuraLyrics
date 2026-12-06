@@ -11,6 +11,8 @@ public final class AppleMusicMonitor: ObservableObject {
     @Published public private(set) var currentTrack: TrackInfo = .placeholder
     @Published public private(set) var currentLyrics: SyncedLyrics = .empty
     @Published public var currentLineIndex: Int? = nil
+    @Published public private(set) var activeInterlude: InterludeWindow? = nil
+    @Published public private(set) var isInterludeRowVisible: Bool = false
     @Published public private(set) var isPlaying: Bool = false
     public private(set) var playbackProgress: Double = 0.0
     public private(set) var currentPlaybackTimeSec: TimeInterval = 0.0
@@ -27,6 +29,9 @@ public final class AppleMusicMonitor: ObservableObject {
     private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
     private let timerQueue = DispatchQueue(label: "com.auralyrics.monitor.timerQueue", qos: .userInteractive)
     private var timerSource: DispatchSourceTimer?
+    private var boundaryTransitionTask: Task<Void, Never>?
+    private var boundaryTransitionGeneration: UInt64 = 0
+    private var scheduledBoundaryAdjustedMs: Int?
     private var isInBackground: Bool = false
     private var lastHeartbeatTimestamp: CFTimeInterval = 0.0
 
@@ -138,6 +143,14 @@ public final class AppleMusicMonitor: ObservableObject {
     private func stopTimer() {
         timerSource?.cancel()
         timerSource = nil
+        cancelBoundaryTransition()
+    }
+
+    private func cancelBoundaryTransition() {
+        boundaryTransitionGeneration &+= 1
+        boundaryTransitionTask?.cancel()
+        boundaryTransitionTask = nil
+        scheduledBoundaryAdjustedMs = nil
     }
 
     public func stopMonitoring() {
@@ -158,6 +171,9 @@ public final class AppleMusicMonitor: ObservableObject {
             currentTrack = .placeholder
             currentLyrics = .empty
             currentLineIndex = nil
+            activeInterlude = nil
+            isInterludeRowVisible = false
+            cancelBoundaryTransition()
             playbackProgress = 0.0
             anchorPlaybackTimeSec = 0
             anchorMediaTime = 0
@@ -202,6 +218,9 @@ public final class AppleMusicMonitor: ObservableObject {
         currentTrack = newTrack
         currentLyrics = .empty
         currentLineIndex = nil
+        activeInterlude = nil
+        isInterludeRowVisible = false
+        cancelBoundaryTransition()
         playbackProgress = 0.0
 
         // Reset playback position if initial reading exceeds threshold on track change.
@@ -254,11 +273,13 @@ public final class AppleMusicMonitor: ObservableObject {
                 }
             }
             anchorMediaTime = CACurrentMediaTime()
-            syncExternalEngines()
 
             if newIsPlaying {
                 LiveActivityLyricsEngine.shared.handlePlaybackResumed(track: currentTrack)
+                refreshCurrentLineIndex(forceSync: true)
             } else {
+                cancelBoundaryTransition()
+                syncExternalEngines()
                 LiveActivityLyricsEngine.shared.handlePlaybackPaused()
             }
         }
@@ -338,6 +359,7 @@ public final class AppleMusicMonitor: ObservableObject {
             let hasSignificantDrift = isPlayTimeValid && playTime > 0.5 && (abs(playTime - predictedTime) > 1.5)
 
             if isUserSeek || isInitialStart || hasSignificantDrift || anchorMediaTime == 0 {
+                cancelBoundaryTransition()
                 anchorPlaybackTimeSec = playTime
                 anchorMediaTime = now
                 currentPlaybackTimeSec = playTime
@@ -379,16 +401,30 @@ public final class AppleMusicMonitor: ObservableObject {
         refreshCurrentLineIndex()
     }
 
-    /// Computes active lyric line index from interpolated clock and dispatches updates.
+    private var isInterludeDotsEnabled: Bool {
+        UserDefaults.standard.object(forKey: "enableInterludeDots") as? Bool ?? true
+    }
+
+    /// Computes active lyric line index and interlude window from interpolated clock and dispatches updates.
     private func refreshCurrentLineIndex(forceSync: Bool = false) {
         let accurateTimeMs = interpolatedPlaybackTimeMs()
-        let newIndex = currentLyrics.currentLineIndex(at: accurateTimeMs, globalOffsetMs: 0)
+        let adjustedTime = accurateTimeMs + currentLyrics.offsetMs
+        let focusState = currentLyrics.playbackFocusState(
+            at: accurateTimeMs,
+            globalOffsetMs: 0,
+            includeInterludes: isInterludeDotsEnabled
+        )
+        let newIndex = focusState.lineIndex
+        let newInterlude = focusState.interlude
+        let newRowVisible = focusState.isInterludeRowVisible
 
-        // Calculate interval to next line for Live Activity staleDate determination.
+        // Calculate interval to next state transition for Live Activity staleDate determination.
         var nextLineIntervalSec: TimeInterval? = nil
-        if let idx = newIndex, idx + 1 < currentLyrics.lines.count {
+        if let interlude = newInterlude {
+            nextLineIntervalSec = max(0.5, Double(interlude.endMs - adjustedTime) / 1000.0)
+        } else if let idx = newIndex, idx + 1 < currentLyrics.lines.count {
             let nextStartMs = currentLyrics.lines[idx + 1].timeMs
-            nextLineIntervalSec = max(0.5, Double(nextStartMs - accurateTimeMs) / 1000.0)
+            nextLineIntervalSec = max(0.5, Double(nextStartMs - adjustedTime) / 1000.0)
         }
 
         // Lock lyric line index while paused unless forceSync is requested.
@@ -396,8 +432,10 @@ public final class AppleMusicMonitor: ObservableObject {
             return
         }
 
-        if newIndex != currentLineIndex {
+        if newIndex != currentLineIndex || newInterlude != activeInterlude || newRowVisible != isInterludeRowVisible {
             currentLineIndex = newIndex
+            activeInterlude = newInterlude
+            isInterludeRowVisible = newRowVisible
             lastHeartbeatTimestamp = CACurrentMediaTime()
             syncExternalEngines(nextLineIntervalSec: nextLineIntervalSec)
         } else if forceSync {
@@ -411,11 +449,86 @@ public final class AppleMusicMonitor: ObservableObject {
                 LiveActivityLyricsEngine.shared.sendHeartbeat(track: currentTrack)
             }
         }
+
+        scheduleBoundaryTransitionIfNeeded(accurateTimeMs: accurateTimeMs)
+    }
+
+    /// Schedules a high-precision one-shot transition task when an interlude or line boundary approaches within 260ms.
+    private func scheduleBoundaryTransitionIfNeeded(accurateTimeMs: Int) {
+        guard isPlaying, !currentLyrics.lines.isEmpty else {
+            cancelBoundaryTransition()
+            return
+        }
+
+        guard let targetMs = currentLyrics.nextTransitionTimestampMs(
+            at: accurateTimeMs,
+            globalOffsetMs: 0,
+            includeInterludes: isInterludeDotsEnabled
+        ) else {
+            cancelBoundaryTransition()
+            return
+        }
+
+        let adjustedTime = accurateTimeMs + currentLyrics.offsetMs
+        let delayMs = targetMs - adjustedTime
+
+        if delayMs <= 4 {
+            if scheduledBoundaryAdjustedMs != targetMs {
+                cancelBoundaryTransition()
+            }
+            return
+        }
+
+        guard delayMs <= 260 else {
+            cancelBoundaryTransition()
+            return
+        }
+
+        if scheduledBoundaryAdjustedMs == targetMs, boundaryTransitionTask != nil {
+            return
+        }
+
+        cancelBoundaryTransition()
+        scheduledBoundaryAdjustedMs = targetMs
+        let generation = boundaryTransitionGeneration
+
+        boundaryTransitionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delayMs + 2) * 1_000_000)
+            guard let self = self,
+                  !Task.isCancelled,
+                  self.boundaryTransitionGeneration == generation,
+                  self.isPlaying else {
+                return
+            }
+            self.boundaryTransitionTask = nil
+            self.scheduledBoundaryAdjustedMs = nil
+            self.refreshCurrentLineIndex()
+        }
     }
 
     /// Dispatches current playback and lyric state to display engines.
     public func syncExternalEngines(nextLineIntervalSec: TimeInterval? = nil) {
         let showTranslation = UserDefaults.standard.object(forKey: "showBilingualLyrics") as? Bool ?? true
+
+        if isInterludeDotsEnabled,
+           let interlude = activeInterlude,
+           currentLyrics.lines.indices.contains(interlude.nextLineIndex) {
+            let upcomingText = currentLyrics.lines[interlude.nextLineIndex].text
+            PiPLyricsEngine.shared.updateLyrics(
+                line: "• • •",
+                secondaryLine: upcomingText,
+                progress: playbackProgress
+            )
+            LiveActivityLyricsEngine.shared.updateLyrics(
+                line: "• • •",
+                secondaryLine: upcomingText,
+                track: currentTrack,
+                isPlaying: isPlaying,
+                progress: playbackProgress,
+                nextLineIntervalSec: nextLineIntervalSec
+            )
+            return
+        }
 
         if let index = currentLineIndex, currentLyrics.lines.indices.contains(index) {
             let current = currentLyrics.lines[index]
@@ -464,15 +577,21 @@ public final class AppleMusicMonitor: ObservableObject {
         }
     }
 
-    /// Returns current interpolated playback timestamp in milliseconds.
-    public func interpolatedPlaybackTimeMs() -> Int {
+    /// Returns current interpolated playback timestamp in continuous seconds.
+    public func interpolatedPlaybackTimeSec() -> TimeInterval {
         let elapsed = isPlaying ? max(0, CACurrentMediaTime() - anchorMediaTime) : 0
         let timeSec = anchorPlaybackTimeSec + elapsed
-        return Int(timeSec * 1000) + globalOffsetMs
+        return timeSec + Double(globalOffsetMs) / 1000.0
+    }
+
+    /// Returns current interpolated playback timestamp in milliseconds.
+    public func interpolatedPlaybackTimeMs() -> Int {
+        return Int(interpolatedPlaybackTimeSec() * 1000.0)
     }
 
     // MARK: - Seek Playback To Lyric Line
     public func seek(toMs targetLineTimeMs: Int) {
+        cancelBoundaryTransition()
         let rawMs = targetLineTimeMs - globalOffsetMs - currentLyrics.offsetMs
         let targetSec = max(0.0, Double(rawMs) / 1000.0)
         musicPlayer.currentPlaybackTime = targetSec
@@ -488,17 +607,26 @@ public final class AppleMusicMonitor: ObservableObject {
 
     // MARK: - Adjust Global Timing Offset
     public func adjustGlobalOffset(byMs: Int) {
+        cancelBoundaryTransition()
         globalOffsetMs += byMs
         refreshCurrentLineIndex(forceSync: true)
     }
 
     public func resetGlobalOffset() {
+        cancelBoundaryTransition()
         globalOffsetMs = 0
+        refreshCurrentLineIndex(forceSync: true)
+    }
+
+    // MARK: - Refresh Interlude State
+    public func refreshInterludeState() {
+        cancelBoundaryTransition()
         refreshCurrentLineIndex(forceSync: true)
     }
 
     // MARK: - Apply Custom Lyrics
     public func applyCustomLyrics(_ lyrics: SyncedLyrics) {
+        cancelBoundaryTransition()
         currentLyrics = lyrics
         refreshCurrentLineIndex(forceSync: true)
     }
