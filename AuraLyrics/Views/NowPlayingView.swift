@@ -36,8 +36,8 @@ struct NowPlayingView: View {
     @State private var cascadeTargetIndex: Int? = nil
 
     private static let lyricSpring = Animation.spring(response: 0.45, dampingFraction: 0.88)
-    // Cubic Bezier curve with zero initial slope (ease-in) and a long fluid deceleration tail.
-    private static let scrollSpring = Animation.timingCurve(0.36, 0.0, 0.16, 1.0, duration: 0.64)
+    // Cubic Bezier curve with smooth ease-in startup and fluid deceleration tail.
+    private static let scrollSpring = Animation.timingCurve(0.24, 0.0, 0.14, 1.0, duration: 0.62)
     private static let focalAnchor = UnitPoint(x: 0.5, y: 0.22)
 
     var body: some View {
@@ -226,24 +226,24 @@ struct NowPlayingView: View {
                                    scenePhase == .active {
                                     let distance = index - target
                                     if distance > 0 && distance <= 8 {
+                                        // Keep peak lag below scroll travel at peak time so rows never dip downward before rising.
                                         let lag: CGFloat = {
                                             switch distance {
-                                            case 1: return 14
-                                            case 2: return 26
-                                            case 3: return 36
-                                            case 4: return 44
-                                            case 5: return 48
-                                            case 6: return 44
-                                            case 7: return 32
-                                            default: return 18
+                                            case 1: return 8
+                                            case 2: return 15
+                                            case 3: return 20
+                                            case 4: return 24
+                                            case 5: return 26
+                                            case 6: return 22
+                                            case 7: return 16
+                                            default: return 10
                                             }
                                         }()
-                                        let holdDuration = 0.04 + Double(distance) * 0.052
-                                        CubicKeyframe(lag, duration: holdDuration)
-                                        CubicKeyframe(-2.5, duration: 0.44)
-                                        CubicKeyframe(0, duration: 0.22)
+                                        let peakDuration = 0.21 + Double(distance) * 0.030
+                                        CubicKeyframe(lag, duration: peakDuration)
+                                        CubicKeyframe(0, duration: 0.45)
                                     } else if distance == 0 {
-                                        CubicKeyframe(0, duration: 0.28)
+                                        CubicKeyframe(0, duration: 0.24)
                                     } else {
                                         SpringKeyframe(0, duration: 0.01)
                                     }
