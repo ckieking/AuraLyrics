@@ -301,8 +301,8 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
         return resultIndex
     }
 
-    public static let interludeCollapseLeadMs = 240
-    public static let interludeFocusLeadMs = 80
+    public static let interludeCollapseLeadMs = 120
+    public static let interludeFocusLeadMs = 120
     private static let minimumInterludeGapMs = 5000
     private static let minimumPlainLrcStartGapMs = 8000
 
@@ -393,10 +393,6 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
 
         if adjustedTime < lines[0].timeMs {
             if includeInterludes, lines[0].timeMs >= Self.minimumInterludeGapMs {
-                let introCollapseMs = max(1, lines[0].timeMs - Self.interludeCollapseLeadMs)
-                if adjustedTime < introCollapseMs {
-                    return introCollapseMs
-                }
                 let introFocusMs = max(1, lines[0].timeMs - Self.interludeFocusLeadMs)
                 if adjustedTime < introFocusMs {
                     return introFocusMs
@@ -413,9 +409,6 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
         if includeInterludes, let window = interludeWindow(after: currentIndex) {
             if adjustedTime < window.startMs {
                 return window.startMs
-            }
-            if adjustedTime < window.visualCollapseStartMs {
-                return window.visualCollapseStartMs
             }
             if adjustedTime < window.endMs {
                 return window.endMs
