@@ -315,7 +315,7 @@ struct NowPlayingView: View {
                             HStack(alignment: .top, spacing: 0) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     if isCurrent {
-                                        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
+                                        TimelineView(.animation(minimumInterval: nil, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
                                             let currentPlayMs = monitor.interpolatedPlaybackTimeMs()
                                             AppleMusicKaraokeText(
                                                 text: line.text,
@@ -379,7 +379,7 @@ struct NowPlayingView: View {
                             .accessibilityLabel(line.text + (line.translation.map { String(format: String(localized: "，翻譯：%@"), $0) } ?? ""))
                             .accessibilityHint(isCurrent ? String(localized: "目前唱到的歌詞") : String(localized: "點擊跳轉至此句"))
                             .blur(radius: isCurrent ? 0 : rowBlur)
-                            .animation(reduceMotion || isUserScrolling ? nil : .easeInOut(duration: 0.35), value: rowOpacity)
+                            .animation(reduceMotion || isUserScrolling ? nil : .spring(response: 0.36, dampingFraction: 0.88), value: rowOpacity)
 
                             if enableInterludeDots, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
                                 interludeRowView(for: interlude)
@@ -408,7 +408,7 @@ struct NowPlayingView: View {
                     }
                     .padding(.top, topFocalPadding)
                     .padding(.bottom, 72)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.30), value: monitor.activeInterlude)
+                    .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88), value: monitor.activeInterlude)
                 }
             }
             .onScrollPhaseChange { oldPhase, newPhase in
@@ -434,16 +434,20 @@ struct NowPlayingView: View {
                 }
             }
             // Auto-scrolls to current playing line when visible in viewport
-            .onChange(of: monitor.currentLineIndex) { _, newIndex in
+            .onChange(of: monitor.currentLineIndex) { oldIndex, newIndex in
                 checkCurrentLineVisibility()
                 guard monitor.activeInterlude == nil || !enableInterludeDots else { return }
                 guard let index = newIndex else { return }
+                // Let line 0 glide up naturally as the intro dots collapse without competing scroll animations.
+                if oldIndex == nil && index == 0 && tracker.visibleIndices.contains(0) {
+                    return
+                }
                 let isVisible = tracker.visibleIndices.contains(index) || index <= 1
                 if isVisible && !tracker.isUserScrolling {
                     if reduceMotion {
                         proxy.scrollTo(index, anchor: .center)
                     } else {
-                        withAnimation(.easeInOut(duration: 0.35)) {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
                             proxy.scrollTo(index, anchor: .center)
                         }
                     }
@@ -463,7 +467,7 @@ struct NowPlayingView: View {
                 if reduceMotion {
                     proxy.scrollTo(targetID, anchor: .center)
                 } else {
-                    withAnimation(.easeInOut(duration: 0.35)) {
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
                         proxy.scrollTo(targetID, anchor: .center)
                     }
                 }
@@ -514,11 +518,11 @@ struct NowPlayingView: View {
 
     private func interludeRowView(for interlude: InterludeWindow) -> some View {
         HStack(alignment: .center, spacing: 0) {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
+            TimelineView(.animation(minimumInterval: nil, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
                 AppleMusicInterludeDotsView(
                     startMs: interlude.startMs,
                     endMs: interlude.endMs,
-                    currentPlaybackTimeMs: monitor.interpolatedPlaybackTimeMs() + monitor.currentLyrics.offsetMs,
+                    currentPlaybackTimeSec: monitor.interpolatedPlaybackTimeSec() + Double(monitor.currentLyrics.offsetMs) / 1000.0,
                     isIntro: interlude.afterLineIndex == nil
                 )
             }
