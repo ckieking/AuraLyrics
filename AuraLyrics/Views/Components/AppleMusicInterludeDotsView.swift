@@ -22,20 +22,28 @@ public struct AppleMusicInterludeDotsView: View {
         return min(1.0, max(0.0, Double(elapsed) / Double(span)))
     }
 
-    private var preCueFactor: Double {
+    /// Smooth collapse progress during the final 320ms before the next lyric line begins.
+    private var exitProgress: Double {
         let remainingMs = endMs - currentPlaybackTimeMs
-        guard remainingMs >= 0 && remainingMs <= 1200 else { return 0.0 }
-        let normalized = 1.0 - (Double(remainingMs) / 1200.0)
-        return sin(normalized * .pi)
+        let collapseWindowMs = 320.0
+        guard remainingMs >= 0 && Double(remainingMs) <= collapseWindowMs else { return 0.0 }
+        let t = 1.0 - (Double(remainingMs) / collapseWindowMs)
+        return t * t * (3.0 - 2.0 * t)
     }
 
     public var body: some View {
-        HStack(spacing: 12) {
+        let collapse = reduceMotion ? 0.0 : exitProgress
+        let groupScale = 1.0 - 0.26 * collapse
+        let groupOpacity = 1.0 - collapse
+
+        HStack(spacing: 10) {
             ForEach(0..<3, id: \.self) { index in
                 dotView(for: index)
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
+        .scaleEffect(groupScale, anchor: .leading)
+        .opacity(groupOpacity)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
@@ -48,34 +56,26 @@ public struct AppleMusicInterludeDotsView: View {
     private func dotView(for index: Int) -> some View {
         let segmentStart = Double(index) / 3.0
         let dotFill = min(1.0, max(0.0, (overallProgress - segmentStart) * 3.0))
-        let dotOpacity = 0.26 + 0.74 * dotFill
+        let dotOpacity = 0.28 + 0.72 * dotFill
 
         if reduceMotion {
             Circle()
                 .fill(Color.white.opacity(dotOpacity))
-                .frame(width: 12, height: 12)
+                .frame(width: 11, height: 11)
         } else {
-            let phase = (Double(currentPlaybackTimeMs) / 450.0) - (Double(index) * 0.65)
+            let phase = (Double(currentPlaybackTimeMs) / 620.0) - (Double(index) * 0.6)
             let wave = sin(phase)
-            let cue = preCueFactor
-            let scale = (0.94 + 0.12 * dotFill + 0.04 * wave) * (1.0 + 0.14 * cue)
-            let offsetY = CGFloat(-1.8 * wave)
-            let glowWeight = min(1.0, max(0.0, dotFill * 0.75 + cue * 0.65))
+            let scale = 0.96 + 0.06 * dotFill + 0.025 * wave
+            let offsetY = CGFloat(-0.8 * wave)
 
             Circle()
                 .fill(Color.white.opacity(dotOpacity))
-                .frame(width: 12, height: 12)
+                .frame(width: 11, height: 11)
                 .scaleEffect(scale)
                 .offset(y: offsetY)
                 .shadow(
-                    color: glowWeight > 0.05 ? Color.white.opacity(0.60 * glowWeight) : .clear,
-                    radius: glowWeight > 0.05 ? 4 * glowWeight : 0,
-                    x: 0,
-                    y: 0
-                )
-                .shadow(
-                    color: glowWeight > 0.05 ? Color.pink.opacity(0.65 * glowWeight) : .clear,
-                    radius: glowWeight > 0.05 ? 10 + 6 * glowWeight : 0,
+                    color: dotFill > 0.1 ? Color.white.opacity(0.22 * dotFill) : .clear,
+                    radius: dotFill > 0.1 ? 2.5 * dotFill : 0,
                     x: 0,
                     y: 0
                 )

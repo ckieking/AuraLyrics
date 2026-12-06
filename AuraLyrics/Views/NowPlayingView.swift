@@ -246,8 +246,11 @@ struct NowPlayingView: View {
 
     // MARK: - Lyrics Scroll View
     private var lyricsScrollView: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
+        GeometryReader { geo in
+            let topFocalPadding = max(140, geo.size.height * 0.22)
+
+            ScrollViewReader { proxy in
+                ScrollView {
                 // Top scroll anchor
                 Color.clear
                     .frame(height: 1)
@@ -400,7 +403,7 @@ struct NowPlayingView: View {
                             .padding(.bottom, 48)
                         }
                     }
-                    .padding(.top, 60)
+                    .padding(.top, topFocalPadding)
                     .padding(.bottom, 72)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.30), value: monitor.activeInterlude)
                 }
@@ -497,6 +500,7 @@ struct NowPlayingView: View {
                     }
                 }
             }
+            }
         }
     }
 
@@ -535,7 +539,21 @@ struct NowPlayingView: View {
             }
             monitor.seek(toMs: interlude.startMs)
         }
-        .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
+        .transition(.opacity.combined(with: .scale(scale: 0.78, anchor: .leading)))
+    }
+
+    /// Computes focal distance for a lyric row, accounting for active intro and interlude indicators.
+    private func focusDistance(for index: Int) -> Int? {
+        if enableInterludeDots, let interlude = monitor.activeInterlude {
+            if let after = interlude.afterLineIndex {
+                return (index <= after) ? (after - index + 1) : (index - after)
+            }
+            return index + 1
+        }
+        guard let current = monitor.currentLineIndex else {
+            return nil
+        }
+        return abs(index - current)
     }
 
     /// Calculates defocus blur radius based on distance from current focused line.
@@ -543,11 +561,9 @@ struct NowPlayingView: View {
         guard enableLyricDefocusBlur, !reduceTransparency, !isUserScrolling, isCurrentLineInViewport, scenePhase == .active else {
             return 0.0
         }
-        guard let current = monitor.currentLineIndex else {
+        guard let distance = focusDistance(for: index) else {
             return 0.0
         }
-        let isInterludeActive = enableInterludeDots && (monitor.activeInterlude != nil)
-        let distance = isInterludeActive ? max(1, abs(index - current)) : abs(index - current)
         switch distance {
         case 0:
             return 0.0  // Current active line remains sharp
@@ -562,11 +578,9 @@ struct NowPlayingView: View {
 
     /// Calculates opacity based on distance from current focused line.
     private func lyricOpacity(for index: Int) -> Double {
-        let isInterludeActive = enableInterludeDots && (monitor.activeInterlude != nil)
-        guard let current = monitor.currentLineIndex else {
+        guard let distance = focusDistance(for: index) else {
             return reduceTransparency ? 0.70 : 0.40
         }
-        let distance = isInterludeActive ? max(1, abs(index - current)) : abs(index - current)
         if distance == 0 {
             return 1.0
         }
@@ -592,11 +606,9 @@ struct NowPlayingView: View {
 
     /// Calculates translation text opacity based on distance from current line.
     private func translationOpacity(for index: Int) -> Double {
-        let isInterludeActive = enableInterludeDots && (monitor.activeInterlude != nil)
-        guard let current = monitor.currentLineIndex else {
+        guard let distance = focusDistance(for: index) else {
             return reduceTransparency ? 0.75 : 0.45
         }
-        let distance = isInterludeActive ? max(1, abs(index - current)) : abs(index - current)
         if distance == 0 {
             return 1.0
         }
