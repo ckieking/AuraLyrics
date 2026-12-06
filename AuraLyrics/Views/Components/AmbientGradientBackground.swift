@@ -13,7 +13,10 @@ public struct AmbientGradientBackground: View {
     @State private var animateMesh: Bool = false
     @State private var blurredArtwork: UIImage? = nil
 
-    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private struct ArtworkTaskKey: Equatable {
+        let imageId: ObjectIdentifier?
+        let reduceTransparency: Bool
+    }
 
     public init(palette: ArtworkPalette, artworkImage: UIImage?) {
         self.palette = palette
@@ -72,14 +75,12 @@ public struct AmbientGradientBackground: View {
         }
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.8), value: palette)
-        .task(id: artworkImage.map(ObjectIdentifier.init)) {
-            guard let source = artworkImage else {
+        .task(id: ArtworkTaskKey(imageId: artworkImage.map(ObjectIdentifier.init), reduceTransparency: reduceTransparency)) {
+            guard !reduceTransparency, let source = artworkImage else {
                 blurredArtwork = nil
                 return
             }
-            let processed = await Task.detached(priority: .utility) {
-                Self.makePreblurredArtwork(from: source)
-            }.value
+            let processed = await ArtworkBlurProcessor.shared.preblur(source)
             if !Task.isCancelled {
                 blurredArtwork = processed
             }
@@ -91,33 +92,6 @@ public struct AmbientGradientBackground: View {
                 }
             }
         }
-    }
-
-    /// Downsamples and applies Core Image Gaussian blur off the main thread to eliminate per-frame GPU blur cost.
-    private static func makePreblurredArtwork(from image: UIImage) -> UIImage? {
-        let targetSide: CGFloat = 96
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format)
-        let downsampled = renderer.image { _ in
-            image.draw(in: CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
-        }
-
-        guard let ciInput = CIImage(image: downsampled) else {
-            return downsampled
-        }
-
-        let blurFilter = CIFilter.gaussianBlur()
-        blurFilter.inputImage = ciInput.clampedToExtent()
-        blurFilter.radius = 12.0
-
-        guard let output = blurFilter.outputImage?.cropped(to: ciInput.extent),
-              let cgImage = ciContext.createCGImage(output, from: ciInput.extent) else {
-            return downsampled
-        }
-
-        return UIImage(cgImage: cgImage)
     }
 
     // MARK: - 3x3 MeshGradient
@@ -142,5 +116,40 @@ public struct AmbientGradientBackground: View {
             ]
         )
         .opacity(0.92)
+    }
+}
+
+/// Actor isolating Core Image downsampling and Gaussian blur off the main thread.
+private actor ArtworkBlurProcessor {
+    static let shared = ArtworkBlurProcessor()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    func preblur(_ image: UIImage) -> UIImage? {
+        if Task.isCancelled { return nil }
+
+        let targetSide: CGFloat = 96
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format)
+        let downsampled = renderer.image { _ in
+            image.draw(in: CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
+        }
+
+        if Task.isCancelled { return nil }
+        guard let ciInput = CIImage(image: downsampled) else {
+            return downsampled
+        }
+
+        let blurFilter = CIFilter.gaussianBlur()
+        blurFilter.inputImage = ciInput.clampedToExtent()
+        blurFilter.radius = 12.0
+
+        guard let output = blurFilter.outputImage?.cropped(to: ciInput.extent),
+              let cgImage = ciContext.createCGImage(output, from: ciInput.extent) else {
+            return downsampled
+        }
+
+        return UIImage(cgImage: cgImage)
     }
 }

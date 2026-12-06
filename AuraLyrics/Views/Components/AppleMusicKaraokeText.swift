@@ -142,6 +142,7 @@ private enum SyllableTimelineCache {
     }
 
     struct Entry {
+        let syllables: [LyricSyllable]
         let allChars: [LineCharInfo]
         let syllableGroups: [SyllableCharGroup]
     }
@@ -158,7 +159,7 @@ private enum SyllableTimelineCache {
             firstTimeMs: syllables.first?.timeMs,
             lastTimeMs: syllables.last?.timeMs
         )
-        if let cached = storage[key] {
+        if let cached = storage[key], cached.syllables == syllables {
             return cached
         }
 
@@ -203,7 +204,7 @@ private enum SyllableTimelineCache {
             }
             groups.append(SyllableCharGroup(syllable: syl, chars: sylChars))
         }
-        return Entry(allChars: allChars, syllableGroups: groups)
+        return Entry(syllables: syllables, allChars: allChars, syllableGroups: groups)
     }
 }
 
@@ -268,14 +269,13 @@ private struct CharacterPieceView: View {
                 .font(.system(size: 32, weight: .bold, design: .default))
                 .hidden()
         } else {
-            let g = gaussianWeight
             let p = charProgress
 
             // Micro vertical lift calculation.
             let liftY: CGFloat = {
                 if currentPlayMs < char.startMs {
                     // Pre-singing state: subtle lift responsive to proximity.
-                    return -1.0 * g
+                    return -1.0 * gaussianWeight
                 } else if currentPlayMs >= char.endMs {
                     // Post-singing state: resting lift (-0.8pt).
                     return -0.8
@@ -377,18 +377,20 @@ public struct SyllableFlowLayout: Layout {
     public struct Cache {
         var sizes: [CGSize] = []
         var lastMaxWidth: CGFloat? = nil
+        var lastHorizontalSpacing: CGFloat = 0
         var lineIndices: [[Int]] = []
     }
 
     public func makeCache(subviews: Subviews) -> Cache {
-        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
+        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) }, lastHorizontalSpacing: horizontalSpacing)
     }
 
     public func updateCache(_ cache: inout Cache, subviews: Subviews) {
         let newSizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        if newSizes != cache.sizes {
+        if newSizes != cache.sizes || cache.lastHorizontalSpacing != horizontalSpacing {
             cache.sizes = newSizes
             cache.lastMaxWidth = nil
+            cache.lastHorizontalSpacing = horizontalSpacing
             cache.lineIndices = []
         }
     }
@@ -398,11 +400,12 @@ public struct SyllableFlowLayout: Layout {
             cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
             cache.lastMaxWidth = nil
         }
-        if cache.lastMaxWidth == maxWidth && !cache.lineIndices.isEmpty {
+        if cache.lastMaxWidth == maxWidth && cache.lastHorizontalSpacing == horizontalSpacing && !cache.lineIndices.isEmpty {
             return cache.lineIndices
         }
         let lineIndices = computeLineBreaks(sizes: cache.sizes, maxWidth: maxWidth)
         cache.lastMaxWidth = maxWidth
+        cache.lastHorizontalSpacing = horizontalSpacing
         cache.lineIndices = lineIndices
         return lineIndices
     }
