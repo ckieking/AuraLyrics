@@ -36,7 +36,8 @@ struct NowPlayingView: View {
     @State private var cascadeTargetIndex: Int? = nil
 
     private static let lyricSpring = Animation.spring(response: 0.45, dampingFraction: 0.88)
-    private static let scrollSpring = Animation.spring(response: 0.62, dampingFraction: 0.88)
+    // Cubic Bezier curve with zero initial slope (ease-in) and a long fluid deceleration tail.
+    private static let scrollSpring = Animation.timingCurve(0.36, 0.0, 0.16, 1.0, duration: 0.64)
     private static let focalAnchor = UnitPoint(x: 0.5, y: 0.22)
 
     var body: some View {
@@ -237,11 +238,12 @@ struct NowPlayingView: View {
                                             default: return 18
                                             }
                                         }()
-                                        let holdDuration = 0.035 + Double(distance) * 0.052
+                                        let holdDuration = 0.04 + Double(distance) * 0.052
                                         CubicKeyframe(lag, duration: holdDuration)
-                                        SpringKeyframe(0, duration: 0.60, spring: .init(duration: 0.58, bounce: 0.12))
+                                        CubicKeyframe(-2.5, duration: 0.44)
+                                        CubicKeyframe(0, duration: 0.22)
                                     } else if distance == 0 {
-                                        SpringKeyframe(0, duration: 0.28, spring: .init(duration: 0.28, bounce: 0.04))
+                                        CubicKeyframe(0, duration: 0.28)
                                     } else {
                                         SpringKeyframe(0, duration: 0.01)
                                     }
