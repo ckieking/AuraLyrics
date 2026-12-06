@@ -31,8 +31,13 @@ struct NowPlayingView: View {
     /// Extracted artwork color palette for ambient gradient backdrop.
     @State private var currentPalette: ArtworkPalette = .fallback
 
+    /// Triggers staggered cascading wave offsets on upcoming lyric rows during auto-scroll.
+    @State private var cascadeTrigger: UInt64 = 0
+    @State private var cascadeTargetIndex: Int? = nil
+
     private static let lyricSpring = Animation.spring(response: 0.45, dampingFraction: 0.88)
-    private static let scrollSpring = Animation.spring(response: 0.62, dampingFraction: 0.88)
+    // Cubic Bezier curve with zero initial slope (ease-in) and a long fluid deceleration tail.
+    private static let scrollSpring = Animation.timingCurve(0.36, 0.0, 0.16, 1.0, duration: 0.64)
     private static let focalAnchor = UnitPoint(x: 0.5, y: 0.22)
 
     var body: some View {
@@ -212,6 +217,40 @@ struct NowPlayingView: View {
                             // Apply blur outside the spring animation block to avoid animating offscreen blur radii on every frame.
                             .blur(radius: isCurrent ? 0 : rowBlur)
                             .animation(nil, value: rowBlur)
+                            .keyframeAnimator(initialValue: CGFloat(0), trigger: cascadeTrigger) { content, yOffset in
+                                content.offset(y: yOffset)
+                            } keyframes: { _ in
+                                if let target = cascadeTargetIndex,
+                                   !reduceMotion,
+                                   !isUserScrolling,
+                                   scenePhase == .active {
+                                    let distance = index - target
+                                    if distance > 0 && distance <= 8 {
+                                        let lag: CGFloat = {
+                                            switch distance {
+                                            case 1: return 14
+                                            case 2: return 26
+                                            case 3: return 36
+                                            case 4: return 44
+                                            case 5: return 48
+                                            case 6: return 44
+                                            case 7: return 32
+                                            default: return 18
+                                            }
+                                        }()
+                                        let holdDuration = 0.04 + Double(distance) * 0.052
+                                        CubicKeyframe(lag, duration: holdDuration)
+                                        CubicKeyframe(-2.5, duration: 0.44)
+                                        CubicKeyframe(0, duration: 0.22)
+                                    } else if distance == 0 {
+                                        CubicKeyframe(0, duration: 0.28)
+                                    } else {
+                                        SpringKeyframe(0, duration: 0.01)
+                                    }
+                                } else {
+                                    SpringKeyframe(0, duration: 0.01)
+                                }
+                            }
 
                             if enableInterludeDots, monitor.isInterludeRowVisible, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
                                 interludeRowView(for: interlude)
@@ -276,10 +315,14 @@ struct NowPlayingView: View {
                 guard let index = newIndex else { return }
                 // Let line 0 glide up naturally when collapsing directly from active intro dots.
                 if oldIndex == nil && index == 0 && wasIntroDotsActive && tracker.visibleIndices.contains(0) {
+                    triggerCascadeIfEligible(for: 0)
                     return
                 }
                 let isVisible = tracker.visibleIndices.contains(index) || index <= 1
                 if isVisible && !tracker.isUserScrolling {
+                    if let prev = oldIndex, index > prev, (index - prev) <= 2 {
+                        triggerCascadeIfEligible(for: index)
+                    }
                     scrollToItem(index, proxy: proxy)
                 }
             }
@@ -509,6 +552,16 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Triggers a staggered cascade wave on upcoming rows, throttled to prevent rapid-line jitter.
+    private func triggerCascadeIfEligible(for targetIndex: Int) {
+        guard !reduceMotion, !tracker.isUserScrolling, scenePhase == .active else { return }
+        let now = CACurrentMediaTime()
+        guard now - tracker.lastCascadeTimestamp >= 0.35 else { return }
+        tracker.lastCascadeTimestamp = now
+        cascadeTargetIndex = targetIndex
+        cascadeTrigger &+= 1
+    }
+
     /// Scrolls a lyric or interlude row to the upper focal anchor, respecting Reduce Motion.
     private func scrollToItem<ID: Hashable>(_ id: ID, proxy: ScrollViewProxy, animation: Animation = NowPlayingView.scrollSpring) {
         if reduceMotion {
@@ -555,6 +608,7 @@ private final class ViewportTracker {
     var isUserScrolling: Bool = false
     var scrollIdleTask: Task<Void, Never>? = nil
     var wasIntroInterludeActive: Bool = false
+    var lastCascadeTimestamp: CFTimeInterval = 0
 }
 
 /// Equatable lyric row isolating TimelineView and text layout diffing per line.
