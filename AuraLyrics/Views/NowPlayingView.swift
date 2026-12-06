@@ -225,10 +225,14 @@ struct NowPlayingView: View {
                                    scenePhase == .active {
                                     let distance = index - target
                                     if distance > 0 && distance <= 7 {
-                                        let lag = min(24.0, CGFloat(distance) * 4.5)
-                                        let holdDuration = 0.03 + Double(distance) * 0.025
+                                        let lag: CGFloat = distance <= 4
+                                            ? CGFloat(distance) * 3.75
+                                            : CGFloat(8 - distance) * 3.5
+                                        let holdDuration = 0.025 + Double(distance) * 0.022
                                         CubicKeyframe(lag, duration: holdDuration)
-                                        SpringKeyframe(0, duration: 0.56, spring: .init(duration: 0.56, bounce: 0.10))
+                                        SpringKeyframe(0, duration: 0.52, spring: .init(duration: 0.52, bounce: 0.10))
+                                    } else if distance == 0 {
+                                        SpringKeyframe(0, duration: 0.28, spring: .init(duration: 0.28, bounce: 0.04))
                                     } else {
                                         SpringKeyframe(0, duration: 0.01)
                                     }
@@ -300,17 +304,13 @@ struct NowPlayingView: View {
                 guard let index = newIndex else { return }
                 // Let line 0 glide up naturally when collapsing directly from active intro dots.
                 if oldIndex == nil && index == 0 && wasIntroDotsActive && tracker.visibleIndices.contains(0) {
-                    if !reduceMotion && !tracker.isUserScrolling {
-                        cascadeTargetIndex = 0
-                        cascadeTrigger &+= 1
-                    }
+                    triggerCascadeIfEligible(for: 0)
                     return
                 }
                 let isVisible = tracker.visibleIndices.contains(index) || index <= 1
                 if isVisible && !tracker.isUserScrolling {
-                    if !reduceMotion, let prev = oldIndex, index > prev, (index - prev) <= 2 {
-                        cascadeTargetIndex = index
-                        cascadeTrigger &+= 1
+                    if let prev = oldIndex, index > prev, (index - prev) <= 2 {
+                        triggerCascadeIfEligible(for: index)
                     }
                     scrollToItem(index, proxy: proxy)
                 }
@@ -541,6 +541,16 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Triggers a staggered cascade wave on upcoming rows, throttled to prevent rapid-line jitter.
+    private func triggerCascadeIfEligible(for targetIndex: Int) {
+        guard !reduceMotion, !tracker.isUserScrolling, scenePhase == .active else { return }
+        let now = CACurrentMediaTime()
+        guard now - tracker.lastCascadeTimestamp >= 0.35 else { return }
+        tracker.lastCascadeTimestamp = now
+        cascadeTargetIndex = targetIndex
+        cascadeTrigger &+= 1
+    }
+
     /// Scrolls a lyric or interlude row to the upper focal anchor, respecting Reduce Motion.
     private func scrollToItem<ID: Hashable>(_ id: ID, proxy: ScrollViewProxy, animation: Animation = NowPlayingView.scrollSpring) {
         if reduceMotion {
@@ -587,6 +597,7 @@ private final class ViewportTracker {
     var isUserScrolling: Bool = false
     var scrollIdleTask: Task<Void, Never>? = nil
     var wasIntroInterludeActive: Bool = false
+    var lastCascadeTimestamp: CFTimeInterval = 0
 }
 
 /// Equatable lyric row isolating TimelineView and text layout diffing per line.
