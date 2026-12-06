@@ -3,7 +3,7 @@ options:
   bundleIdPrefix: com.auralyrics
   developmentLanguage: zh-Hant
   deploymentTarget:
-    iOS: "27.0"
+    iOS: "17.0"
 
 settings:
   SWIFT_VERSION: "5.9"
