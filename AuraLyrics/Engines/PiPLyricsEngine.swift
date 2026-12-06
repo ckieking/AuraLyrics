@@ -11,7 +11,7 @@ public final class PiPLyricsViewModel: ObservableObject {
 
     @Published public var primaryLine: String = String(localized: "AuraLyrics 即時歌詞")
     @Published public var secondaryLine: String? = nil
-    @Published public var progress: Double = 0.0
+    public var progress: Double = 0.0
     @Published public var theme: PiPVisualTheme = .dynamicIsland
 
     private init() {}

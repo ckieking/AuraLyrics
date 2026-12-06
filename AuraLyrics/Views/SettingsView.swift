@@ -5,7 +5,6 @@ import ActivityKit
 struct SettingsView: View {
     @ObservedObject var pipEngine = PiPLyricsEngine.shared
     @ObservedObject var liveActivityEngine = LiveActivityLyricsEngine.shared
-    @ObservedObject var pipVM = PiPLyricsViewModel.shared
     @ObservedObject var musicMonitor = AppleMusicMonitor.shared
     @ObservedObject var translationService = LyricsTranslationService.shared
 
@@ -32,7 +31,7 @@ struct SettingsView: View {
 
                     if pipEngine.isPiPEnabled {
                         // Floating window aspect ratio preview (~3.5:1, height 80pt)
-                        PiPLyricsView(viewModel: pipVM)
+                        PiPLyricsView()
                             .frame(height: 80)
                             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                             .shadow(color: Color.black.opacity(0.15), radius: 10, y: 4)

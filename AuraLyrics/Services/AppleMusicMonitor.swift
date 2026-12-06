@@ -678,7 +678,7 @@ public final class AppleMusicMonitor: ObservableObject {
 
     /// Returns current interpolated playback timestamp in milliseconds.
     public func interpolatedPlaybackTimeMs() -> Int {
-        return Int(interpolatedPlaybackTimeSec() * 1000.0)
+        return Int((interpolatedPlaybackTimeSec() * 1000.0).rounded())
     }
 
     // MARK: - Seek Playback To Lyric Line
@@ -726,7 +726,7 @@ public final class AppleMusicMonitor: ObservableObject {
 
     // MARK: - Apply Translated Lyrics
     public func applyTranslatedLyrics(_ lyrics: SyncedLyrics) {
-        guard lyrics.trackTitle == currentTrack.title && lyrics.artistName == currentTrack.artist else { return }
+        guard lyrics.id == currentLyrics.id else { return }
         currentLyrics = lyrics
         syncExternalEngines()
     }
