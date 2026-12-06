@@ -31,7 +31,8 @@ struct NowPlayingView: View {
     /// Extracted artwork color palette for ambient gradient backdrop.
     @State private var currentPalette: ArtworkPalette = .fallback
 
-    private static let lyricSpring = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    private static let lyricSpring = Animation.spring(response: 0.45, dampingFraction: 0.88)
+    private static let scrollSpring = Animation.spring(response: 0.62, dampingFraction: 0.88)
     private static let focalAnchor = UnitPoint(x: 0.5, y: 0.22)
 
     var body: some View {
@@ -195,7 +196,7 @@ struct NowPlayingView: View {
                                     }
                                 }
                                 monitor.seek(toMs: line.timeMs)
-                                scrollToItem(index, proxy: proxy, animation: .easeInOut(duration: 0.35))
+                                scrollToItem(index, proxy: proxy)
                             }
                             .onAppear {
                                 tracker.visibleIndices.insert(index)
@@ -509,7 +510,7 @@ struct NowPlayingView: View {
     }
 
     /// Scrolls a lyric or interlude row to the upper focal anchor, respecting Reduce Motion.
-    private func scrollToItem<ID: Hashable>(_ id: ID, proxy: ScrollViewProxy, animation: Animation = NowPlayingView.lyricSpring) {
+    private func scrollToItem<ID: Hashable>(_ id: ID, proxy: ScrollViewProxy, animation: Animation = NowPlayingView.scrollSpring) {
         if reduceMotion {
             proxy.scrollTo(id, anchor: Self.focalAnchor)
         } else {
@@ -528,7 +529,7 @@ struct NowPlayingView: View {
         if reduceMotion || !animated {
             proxy.scrollTo(currentIndex, anchor: Self.focalAnchor)
         } else {
-            withAnimation(.easeInOut(duration: 0.40)) {
+            withAnimation(Self.scrollSpring) {
                 proxy.scrollTo(currentIndex, anchor: Self.focalAnchor)
             }
         }
