@@ -1,4 +1,6 @@
 import SwiftUI
+import CoreImage
+import CoreImage.CIFilterBuiltins
 
 /// Dynamic mesh gradient background rendered using palette colors extracted from album artwork.
 public struct AmbientGradientBackground: View {
@@ -9,6 +11,9 @@ public struct AmbientGradientBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var animateMesh: Bool = false
+    @State private var blurredArtwork: UIImage? = nil
+
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public init(palette: ArtworkPalette, artworkImage: UIImage?) {
         self.palette = palette
@@ -25,14 +30,13 @@ public struct AmbientGradientBackground: View {
                     .frame(width: size.width, height: size.height)
 
                 if !reduceTransparency {
-                    // MARK: - Second Layer: Blurred artwork diffuse texture
-                    if let image = artworkImage {
-                        Image(uiImage: image)
+                    // MARK: - Second Layer: Pre-blurred artwork diffuse texture
+                    if let blurred = blurredArtwork {
+                        Image(uiImage: blurred)
                             .resizable()
                             .scaledToFill()
                             .frame(width: size.width, height: size.height)
                             .clipped()
-                            .blur(radius: 64)
                             .opacity(0.32)
                     }
 
@@ -68,6 +72,18 @@ public struct AmbientGradientBackground: View {
         }
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.8), value: palette)
+        .task(id: artworkImage.map(ObjectIdentifier.init)) {
+            guard let source = artworkImage else {
+                blurredArtwork = nil
+                return
+            }
+            let processed = await Task.detached(priority: .utility) {
+                Self.makePreblurredArtwork(from: source)
+            }.value
+            if !Task.isCancelled {
+                blurredArtwork = processed
+            }
+        }
         .onAppear {
             if !reduceMotion {
                 withAnimation(.easeInOut(duration: 7.0).repeatForever(autoreverses: true)) {
@@ -75,6 +91,33 @@ public struct AmbientGradientBackground: View {
                 }
             }
         }
+    }
+
+    /// Downsamples and applies Core Image Gaussian blur off the main thread to eliminate per-frame GPU blur cost.
+    private static func makePreblurredArtwork(from image: UIImage) -> UIImage? {
+        let targetSide: CGFloat = 96
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format)
+        let downsampled = renderer.image { _ in
+            image.draw(in: CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
+        }
+
+        guard let ciInput = CIImage(image: downsampled) else {
+            return downsampled
+        }
+
+        let blurFilter = CIFilter.gaussianBlur()
+        blurFilter.inputImage = ciInput.clampedToExtent()
+        blurFilter.radius = 12.0
+
+        guard let output = blurFilter.outputImage?.cropped(to: ciInput.extent),
+              let cgImage = ciContext.createCGImage(output, from: ciInput.extent) else {
+            return downsampled
+        }
+
+        return UIImage(cgImage: cgImage)
     }
 
     // MARK: - 3x3 MeshGradient
@@ -98,7 +141,6 @@ public struct AmbientGradientBackground: View {
                 palette.backgroundDark, palette.primary, palette.backgroundDark
             ]
         )
-        .blur(radius: 20) // Soften mesh transitions.
         .opacity(0.92)
     }
 }

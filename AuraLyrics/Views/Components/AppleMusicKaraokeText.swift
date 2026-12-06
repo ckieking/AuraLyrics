@@ -55,7 +55,7 @@ public struct AppleMusicKaraokeText: View {
                     )
                     .equatable()
                 } else {
-                    let grouped = buildSyllableCharGroups(from: validSyllables)
+                    let grouped = SyllableTimelineCache.grouped(for: text, syllables: validSyllables)
                     let continuousFocus = calculateContinuousFocus(currentPlayMs: currentPlaybackTimeMs, lineChars: grouped.allChars)
 
                     SyllableFlowLayout(horizontalSpacing: 0, verticalSpacing: 10) {
@@ -68,46 +68,10 @@ public struct AppleMusicKaraokeText: View {
                             )
                         }
                     }
+                    .shadow(color: Color.white.opacity(0.24), radius: 8, x: 0, y: 0)
                 }
             }
         }
-    }
-
-    // MARK: - Character Timeline and Syllable Grouping Mapping
-    private func buildSyllableCharGroups(from syllables: [LyricSyllable]) -> (allChars: [LineCharInfo], syllableGroups: [SyllableCharGroup]) {
-        var allChars: [LineCharInfo] = []
-        var groups: [SyllableCharGroup] = []
-        groups.reserveCapacity(syllables.count)
-        var globalIdx = 0
-
-        for syl in syllables {
-            let rawChars = Array(syl.text)
-            guard !rawChars.isEmpty else {
-                groups.append(SyllableCharGroup(syllable: syl, chars: []))
-                continue
-            }
-            let count = rawChars.count
-            let duration = max(10, syl.durationMs)
-            let step = max(5, duration / count)
-            var sylChars: [LineCharInfo] = []
-            sylChars.reserveCapacity(count)
-
-            for (i, char) in rawChars.enumerated() {
-                let charStart = syl.timeMs + i * step
-                let info = LineCharInfo(
-                    id: globalIdx,
-                    text: String(char),
-                    syllableId: syl.id,
-                    startMs: charStart,
-                    durationMs: step
-                )
-                sylChars.append(info)
-                allChars.append(info)
-                globalIdx += 1
-            }
-            groups.append(SyllableCharGroup(syllable: syl, chars: sylChars))
-        }
-        return (allChars, groups)
     }
 
     // MARK: - Continuous Playback Focus Calculation
@@ -163,6 +127,84 @@ private struct SyllableCharGroup: Identifiable {
     let syllable: LyricSyllable
     let chars: [LineCharInfo]
     var id: UUID { syllable.id }
+}
+
+/// Caches per-line character timelines to avoid reallocating character arrays on every animation frame.
+@MainActor
+private enum SyllableTimelineCache {
+    struct Key: Hashable {
+        let text: String
+        let count: Int
+        let firstId: UUID?
+        let lastId: UUID?
+        let firstTimeMs: Int?
+        let lastTimeMs: Int?
+    }
+
+    struct Entry {
+        let allChars: [LineCharInfo]
+        let syllableGroups: [SyllableCharGroup]
+    }
+
+    private static var storage: [Key: Entry] = [:]
+    private static let maxEntries = 32
+
+    static func grouped(for text: String, syllables: [LyricSyllable]) -> Entry {
+        let key = Key(
+            text: text,
+            count: syllables.count,
+            firstId: syllables.first?.id,
+            lastId: syllables.last?.id,
+            firstTimeMs: syllables.first?.timeMs,
+            lastTimeMs: syllables.last?.timeMs
+        )
+        if let cached = storage[key] {
+            return cached
+        }
+
+        let built = buildSyllableCharGroups(from: syllables)
+        if storage.count >= maxEntries {
+            storage.removeAll(keepingCapacity: true)
+        }
+        storage[key] = built
+        return built
+    }
+
+    private static func buildSyllableCharGroups(from syllables: [LyricSyllable]) -> Entry {
+        var allChars: [LineCharInfo] = []
+        var groups: [SyllableCharGroup] = []
+        groups.reserveCapacity(syllables.count)
+        var globalIdx = 0
+
+        for syl in syllables {
+            let rawChars = Array(syl.text)
+            guard !rawChars.isEmpty else {
+                groups.append(SyllableCharGroup(syllable: syl, chars: []))
+                continue
+            }
+            let count = rawChars.count
+            let duration = max(10, syl.durationMs)
+            let step = max(5, duration / count)
+            var sylChars: [LineCharInfo] = []
+            sylChars.reserveCapacity(count)
+
+            for (i, char) in rawChars.enumerated() {
+                let charStart = syl.timeMs + i * step
+                let info = LineCharInfo(
+                    id: globalIdx,
+                    text: String(char),
+                    syllableId: syl.id,
+                    startMs: charStart,
+                    durationMs: step
+                )
+                sylChars.append(info)
+                allChars.append(info)
+                globalIdx += 1
+            }
+            groups.append(SyllableCharGroup(syllable: syl, chars: sylChars))
+        }
+        return Entry(allChars: allChars, syllableGroups: groups)
+    }
 }
 
 // MARK: - Syllable Piece View
@@ -244,47 +286,12 @@ private struct CharacterPieceView: View {
                 }
             }()
 
-            ZStack(alignment: .leading) {
-                // Base layer: inactive lyric text with ambient shadow.
-                Text(char.text)
-                    .font(.system(size: 32, weight: .bold, design: .default))
-                    .foregroundColor(Color.white.opacity(0.35))
-                    .shadow(
-                        color: (g > 0.04) ? Color.pink.opacity(0.40 * g) : Color.clear,
-                        radius: (g > 0.04) ? 10 * g : 0,
-                        x: 0,
-                        y: 0
-                    )
-
-                // Highlight layer: illuminated lyric text with multi-layered glow.
-                Text(char.text)
-                    .font(.system(size: 32, weight: .bold, design: .default))
-                    .foregroundColor(.white)
-                    // Core text highlight.
-                    .shadow(
-                        color: (g > 0.04) ? Color.white.opacity(0.65 * g) : .clear,
-                        radius: (g > 0.04) ? 5 * g : 0,
-                        x: 0,
-                        y: 0
-                    )
-                    // Foreground pop glow.
-                    .shadow(
-                        color: (g > 0.04) ? Color.pink.opacity(0.60 + 0.35 * g) : .clear,
-                        radius: (g > 0.04) ? 14 + 8 * g : 0,
-                        x: 0,
-                        y: 0
-                    )
-                    // Ambient bloom spread.
-                    .shadow(
-                        color: (g > 0.04) ? Color.pink.opacity(0.35 * g) : .clear,
-                        radius: (g > 0.04) ? 26 * g : 0,
-                        x: 0,
-                        y: 0
-                    )
-                    .opacity(min(1.0, max(0.0, p)))
-            }
-            .offset(y: liftY)
-            .transaction { $0.animation = nil }
+            // Single-layer opacity-blended text without per-character offscreen shadow passes.
+            Text(char.text)
+                .font(.system(size: 32, weight: .bold, design: .default))
+                .foregroundColor(Color.white.opacity(0.35 + 0.65 * min(1.0, max(0.0, p))))
+                .offset(y: liftY)
+                .transaction { $0.animation = nil }
         }
     }
 }
@@ -367,11 +374,44 @@ public struct SyllableFlowLayout: Layout {
         return lines
     }
 
-    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    public struct Cache {
+        var sizes: [CGSize] = []
+        var lastMaxWidth: CGFloat? = nil
+        var lineIndices: [[Int]] = []
+    }
+
+    public func makeCache(subviews: Subviews) -> Cache {
+        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
+    }
+
+    public func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        let newSizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        if newSizes != cache.sizes {
+            cache.sizes = newSizes
+            cache.lastMaxWidth = nil
+            cache.lineIndices = []
+        }
+    }
+
+    private func resolvedLineIndices(maxWidth: CGFloat, subviews: Subviews, cache: inout Cache) -> [[Int]] {
+        if cache.sizes.count != subviews.count {
+            cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+            cache.lastMaxWidth = nil
+        }
+        if cache.lastMaxWidth == maxWidth && !cache.lineIndices.isEmpty {
+            return cache.lineIndices
+        }
+        let lineIndices = computeLineBreaks(sizes: cache.sizes, maxWidth: maxWidth)
+        cache.lastMaxWidth = maxWidth
+        cache.lineIndices = lineIndices
+        return lineIndices
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard !subviews.isEmpty else { return .zero }
         let maxWidth = proposal.width ?? .infinity
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let lineIndices = computeLineBreaks(sizes: sizes, maxWidth: maxWidth)
+        let lineIndices = resolvedLineIndices(maxWidth: maxWidth, subviews: subviews, cache: &cache)
+        let sizes = cache.sizes
         guard !lineIndices.isEmpty else { return .zero }
 
         var totalHeight: CGFloat = 0
@@ -391,11 +431,11 @@ public struct SyllableFlowLayout: Layout {
         return CGSize(width: min(maxLineWidth, maxWidth), height: totalHeight)
     }
 
-    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard !subviews.isEmpty else { return }
         let maxWidth = bounds.width
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let lineIndices = computeLineBreaks(sizes: sizes, maxWidth: maxWidth)
+        let lineIndices = resolvedLineIndices(maxWidth: maxWidth, subviews: subviews, cache: &cache)
+        let sizes = cache.sizes
         guard !lineIndices.isEmpty else { return }
 
         var currentY = bounds.minY
