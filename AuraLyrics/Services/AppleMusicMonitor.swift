@@ -521,6 +521,15 @@ public final class AppleMusicMonitor: ObservableObject {
             return
         }
 
+        // Preserve "• • •" in external engines during the brief 160ms intro collapse window before line 0 begins.
+        if isInterludeDotsEnabled,
+           currentLineIndex == nil,
+           let firstLine = currentLyrics.lines.first,
+           firstLine.timeMs >= 5000,
+           interpolatedPlaybackTimeMs() + currentLyrics.offsetMs >= 0 {
+            return
+        }
+
         if let index = currentLineIndex, currentLyrics.lines.indices.contains(index) {
             let current = currentLyrics.lines[index]
             let nextLineText = (index + 1 < currentLyrics.lines.count) ? currentLyrics.lines[index + 1].text : nil

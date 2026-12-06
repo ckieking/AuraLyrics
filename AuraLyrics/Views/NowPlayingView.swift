@@ -38,6 +38,8 @@ struct NowPlayingView: View {
     /// Extracted artwork color palette for ambient gradient backdrop.
     @State private var currentPalette: ArtworkPalette = .fallback
 
+    private static let lyricSpring = Animation.spring(response: 0.34, dampingFraction: 0.88)
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .topTrailing) {
@@ -324,6 +326,7 @@ struct NowPlayingView: View {
                                                 currentPlaybackTimeMs: currentPlayMs
                                             )
                                         }
+                                        .transition(.identity)
                                     } else {
                                         AppleMusicKaraokeText(
                                             text: line.text,
@@ -332,6 +335,7 @@ struct NowPlayingView: View {
                                             currentPlaybackTimeMs: 0,
                                             opacity: rowOpacity
                                         )
+                                        .transition(.identity)
                                     }
 
                                     if showTranslation, let trans = line.translation, !trans.isEmpty {
@@ -379,8 +383,8 @@ struct NowPlayingView: View {
                             .accessibilityLabel(line.text + (line.translation.map { String(format: String(localized: "，翻譯：%@"), $0) } ?? ""))
                             .accessibilityHint(isCurrent ? String(localized: "目前唱到的歌詞") : String(localized: "點擊跳轉至此句"))
                             .blur(radius: isCurrent ? 0 : rowBlur)
-                            .animation(reduceMotion || isUserScrolling ? nil : .spring(response: 0.46, dampingFraction: 0.88), value: rowOpacity)
-                            .animation(reduceMotion || isUserScrolling ? nil : .spring(response: 0.46, dampingFraction: 0.88), value: isCurrent)
+                            .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: rowOpacity)
+                            .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: isCurrent)
 
                             if enableInterludeDots, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
                                 interludeRowView(for: interlude)
@@ -409,7 +413,7 @@ struct NowPlayingView: View {
                     }
                     .padding(.top, topFocalPadding)
                     .padding(.bottom, 72)
-                    .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.88), value: monitor.activeInterlude)
+                    .animation(reduceMotion ? nil : Self.lyricSpring, value: monitor.activeInterlude)
                 }
             }
             .onScrollPhaseChange { oldPhase, newPhase in
@@ -452,7 +456,7 @@ struct NowPlayingView: View {
                     if reduceMotion {
                         proxy.scrollTo(index, anchor: .center)
                     } else {
-                        withAnimation(.spring(response: 0.46, dampingFraction: 0.88)) {
+                        withAnimation(Self.lyricSpring) {
                             proxy.scrollTo(index, anchor: .center)
                         }
                     }
@@ -475,7 +479,7 @@ struct NowPlayingView: View {
                 if reduceMotion {
                     proxy.scrollTo(targetID, anchor: .center)
                 } else {
-                    withAnimation(.spring(response: 0.46, dampingFraction: 0.88)) {
+                    withAnimation(Self.lyricSpring) {
                         proxy.scrollTo(targetID, anchor: .center)
                     }
                 }
@@ -536,6 +540,7 @@ struct NowPlayingView: View {
             }
             Spacer()
         }
+        .transition(.opacity.combined(with: .scale(scale: 0.55, anchor: .leading)))
         .padding(.horizontal, 20)
         .id(interludeScrollID(for: interlude))
         .contentShape(Rectangle())
@@ -552,7 +557,6 @@ struct NowPlayingView: View {
             }
             monitor.seek(toMs: interlude.startMs)
         }
-        .transition(.opacity.combined(with: .scale(scale: 0.55, anchor: .leading)))
     }
 
     /// Computes focal distance for a lyric row, accounting for active intro and interlude indicators.

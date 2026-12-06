@@ -297,6 +297,8 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
         return resultIndex
     }
 
+    private static let interludeCollapseLeadMs = 160
+
     /// Builds an interlude window between two adjacent lines if the singing gap qualifies.
     private func interludeWindow(after currentIndex: Int) -> InterludeWindow? {
         guard currentIndex + 1 < lines.count else { return nil }
@@ -319,11 +321,12 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
             }
         }
 
+        let collapseEndMs = max(lineEndMs + 1, nextLine.timeMs - Self.interludeCollapseLeadMs)
         return InterludeWindow(
             afterLineIndex: currentIndex,
             nextLineIndex: currentIndex + 1,
             startMs: lineEndMs,
-            endMs: nextLine.timeMs
+            endMs: collapseEndMs
         )
     }
 
@@ -333,16 +336,17 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
         let adjustedTime = currentPlaybackTimeMs + globalOffsetMs + offsetMs
         let minimumIntroGapMs = 5000
 
-        // Intro window before the first lyric line.
+        // Intro window before the first lyric line, ending 160ms early to let the row collapse before singing starts.
         if adjustedTime < lines[0].timeMs {
-            guard adjustedTime >= 0, lines[0].timeMs >= minimumIntroGapMs else {
+            let introEndMs = lines[0].timeMs - Self.interludeCollapseLeadMs
+            guard adjustedTime >= 0, lines[0].timeMs >= minimumIntroGapMs, adjustedTime < introEndMs else {
                 return nil
             }
             return InterludeWindow(
                 afterLineIndex: nil,
                 nextLineIndex: 0,
                 startMs: 0,
-                endMs: lines[0].timeMs
+                endMs: introEndMs
             )
         }
 
@@ -368,6 +372,12 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
         let adjustedTime = currentPlaybackTimeMs + globalOffsetMs + offsetMs
 
         if adjustedTime < lines[0].timeMs {
+            if includeInterludes, lines[0].timeMs >= 5000 {
+                let introCollapseMs = lines[0].timeMs - Self.interludeCollapseLeadMs
+                if adjustedTime < introCollapseMs {
+                    return introCollapseMs
+                }
+            }
             return lines[0].timeMs
         }
 
@@ -376,10 +386,13 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
             return nil
         }
 
-        if includeInterludes,
-           let window = interludeWindow(after: currentIndex),
-           adjustedTime < window.startMs {
-            return window.startMs
+        if includeInterludes, let window = interludeWindow(after: currentIndex) {
+            if adjustedTime < window.startMs {
+                return window.startMs
+            }
+            if adjustedTime < window.endMs {
+                return window.endMs
+            }
         }
 
         return lines[currentIndex + 1].timeMs
