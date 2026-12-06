@@ -350,6 +350,7 @@ struct NowPlayingView: View {
             }
             // Force scroll to current line on appear
             .onAppear {
+                resetUserScrollingState()
                 updateCachedArtwork()
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 120_000_000)
@@ -358,8 +359,7 @@ struct NowPlayingView: View {
                 }
             }
             .onDisappear {
-                tracker.scrollIdleTask?.cancel()
-                tracker.scrollIdleTask = nil
+                resetUserScrollingState()
             }
             .onChange(of: monitor.currentTrack.artworkData) { _, _ in
                 updateCachedArtwork()
@@ -588,7 +588,17 @@ struct NowPlayingView: View {
         }
     }
 
+    private func resetUserScrollingState() {
+        tracker.scrollIdleTask?.cancel()
+        tracker.scrollIdleTask = nil
+        tracker.isUserScrolling = false
+        if isUserScrolling {
+            isUserScrolling = false
+        }
+    }
+
     private func scrollToTop(proxy: ScrollViewProxy) {
+        resetUserScrollingState()
         tracker.visibleIndices.removeAll()
         tracker.wasIntroInterludeActive = false
         isCurrentLineInViewport = true
@@ -800,6 +810,9 @@ private struct TranslationSyncView: View {
                 let targetId = translationService.currentTargetLanguage
                 let lyrics = monitor.currentLyrics
                 if let translated = await LyricsTranslationService.translateLyrics(lyrics, using: session, targetLanguageId: targetId) {
+                    guard !Task.isCancelled,
+                          monitor.currentLyrics.id == lyrics.id,
+                          translationService.currentTargetLanguage == targetId else { return }
                     monitor.applyTranslatedLyrics(translated)
                 }
             }

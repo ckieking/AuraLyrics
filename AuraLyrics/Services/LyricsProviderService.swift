@@ -13,11 +13,13 @@ public final class LyricsProviderService: ObservableObject {
     private let priorityOrderPrefix = "lyricsSearchPriorityOrder_"
     private let prioritySchemaVersionPrefix = "lyricsSearchPrioritySchemaVersion_"
     private let currentPrioritySchemaVersion = 4
+    private let priorityLock = NSLock()
+    private var lockedPriorityProfiles: [LyricsLanguageProfile: [LyricsSearchPriorityItem]] = [:]
 
     @Published public private(set) var priorityProfiles: [LyricsLanguageProfile: [LyricsSearchPriorityItem]] = [:]
 
     public var priorityItems: [LyricsSearchPriorityItem] {
-        priorityProfiles[.western] ?? LyricsSearchPriorityItem.defaultList(for: .western)
+        priorityLock.withLock { lockedPriorityProfiles[.western] } ?? LyricsSearchPriorityItem.defaultList(for: .western)
     }
 
     private init() {
@@ -66,6 +68,9 @@ public final class LyricsProviderService: ObservableObject {
                         didInsertNewDefaults = true
                     }
                 }
+                priorityLock.withLock {
+                    self.lockedPriorityProfiles[profile] = list
+                }
                 self.priorityProfiles[profile] = list
                 if didInsertNewDefaults {
                     savePriorityItems(list, for: profile)
@@ -80,15 +85,23 @@ public final class LyricsProviderService: ObservableObject {
     }
 
     public func priorityItems(for profile: LyricsLanguageProfile) -> [LyricsSearchPriorityItem] {
-        priorityProfiles[profile] ?? LyricsSearchPriorityItem.defaultList(for: profile)
+        priorityLock.withLock { lockedPriorityProfiles[profile] } ?? LyricsSearchPriorityItem.defaultList(for: profile)
     }
 
     public func savePriorityItems(_ items: [LyricsSearchPriorityItem], for profile: LyricsLanguageProfile) {
-        priorityProfiles[profile] = items
+        priorityLock.withLock {
+            lockedPriorityProfiles[profile] = items
+        }
+        if Thread.isMainThread {
+            priorityProfiles[profile] = items
+        } else {
+            Task { @MainActor [weak self] in
+                self?.priorityProfiles[profile] = items
+            }
+        }
         if let data = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(data, forKey: "\(priorityOrderPrefix)\(profile.rawValue)")
         }
-        objectWillChange.send()
     }
 
     public func savePriorityItems(_ items: [LyricsSearchPriorityItem]) {
@@ -439,11 +452,6 @@ public final class LyricsProviderService: ObservableObject {
         } else if let dashRange = trimmed.range(of: " - ") {
             resolvedTitle = String(trimmed[..<dashRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             resolvedArtist = String(trimmed[dashRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        } else if let lastSpaceIdx = trimmed.lastIndex(where: { $0.isWhitespace }) {
-            let head = String(trimmed[..<lastSpaceIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let tail = String(trimmed[trimmed.index(after: lastSpaceIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            resolvedTitle = head.isEmpty ? trimmed : head
-            resolvedArtist = head.isEmpty ? "" : tail
         } else {
             resolvedTitle = trimmed
             resolvedArtist = ""
@@ -607,7 +615,19 @@ public final class LyricsProviderService: ObservableObject {
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             guard let message = json?["message"] as? [String: Any],
                   let header = message["header"] as? [String: Any],
-                  let statusCode = header["status_code"] as? Int, statusCode == 200,
+                  let statusCode = header["status_code"] as? Int else {
+                return nil
+            }
+
+            if (statusCode == 401 || statusCode == 402) && allowRetryOn401 {
+                UserDefaults.standard.removeObject(forKey: "musixmatchUserToken")
+                if let newToken = await refreshMusixmatchToken() {
+                    return await performMusixmatchRequest(title: title, artist: artist, durationSec: durationSec, token: newToken, allowRetryOn401: false)
+                }
+                return nil
+            }
+
+            guard statusCode == 200,
                   let body = message["body"] as? [String: Any],
                   let macroCalls = body["macro_calls"] as? [String: Any] else {
                 return nil
