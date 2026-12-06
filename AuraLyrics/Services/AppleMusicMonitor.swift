@@ -12,6 +12,7 @@ public final class AppleMusicMonitor: ObservableObject {
     @Published public private(set) var currentLyrics: SyncedLyrics = .empty
     @Published public var currentLineIndex: Int? = nil
     @Published public private(set) var activeInterlude: InterludeWindow? = nil
+    @Published public private(set) var isInterludeRowVisible: Bool = false
     @Published public private(set) var isPlaying: Bool = false
     public private(set) var playbackProgress: Double = 0.0
     public private(set) var currentPlaybackTimeSec: TimeInterval = 0.0
@@ -171,6 +172,7 @@ public final class AppleMusicMonitor: ObservableObject {
             currentLyrics = .empty
             currentLineIndex = nil
             activeInterlude = nil
+            isInterludeRowVisible = false
             cancelBoundaryTransition()
             playbackProgress = 0.0
             anchorPlaybackTimeSec = 0
@@ -217,6 +219,7 @@ public final class AppleMusicMonitor: ObservableObject {
         currentLyrics = .empty
         currentLineIndex = nil
         activeInterlude = nil
+        isInterludeRowVisible = false
         cancelBoundaryTransition()
         playbackProgress = 0.0
 
@@ -405,18 +408,20 @@ public final class AppleMusicMonitor: ObservableObject {
     /// Computes active lyric line index and interlude window from interpolated clock and dispatches updates.
     private func refreshCurrentLineIndex(forceSync: Bool = false) {
         let accurateTimeMs = interpolatedPlaybackTimeMs()
+        let adjustedTime = accurateTimeMs + currentLyrics.offsetMs
         let newIndex = currentLyrics.currentLineIndex(at: accurateTimeMs, globalOffsetMs: 0)
         let newInterlude = isInterludeDotsEnabled
             ? currentLyrics.activeInterlude(at: accurateTimeMs, globalOffsetMs: 0)
             : nil
+        let newRowVisible = newInterlude.map { adjustedTime < $0.visualCollapseStartMs } ?? false
 
         // Calculate interval to next state transition for Live Activity staleDate determination.
         var nextLineIntervalSec: TimeInterval? = nil
         if let interlude = newInterlude {
-            nextLineIntervalSec = max(0.5, Double(interlude.endMs - accurateTimeMs) / 1000.0)
+            nextLineIntervalSec = max(0.5, Double(interlude.endMs - adjustedTime) / 1000.0)
         } else if let idx = newIndex, idx + 1 < currentLyrics.lines.count {
             let nextStartMs = currentLyrics.lines[idx + 1].timeMs
-            nextLineIntervalSec = max(0.5, Double(nextStartMs - accurateTimeMs) / 1000.0)
+            nextLineIntervalSec = max(0.5, Double(nextStartMs - adjustedTime) / 1000.0)
         }
 
         // Lock lyric line index while paused unless forceSync is requested.
@@ -424,9 +429,10 @@ public final class AppleMusicMonitor: ObservableObject {
             return
         }
 
-        if newIndex != currentLineIndex || newInterlude != activeInterlude {
+        if newIndex != currentLineIndex || newInterlude != activeInterlude || newRowVisible != isInterludeRowVisible {
             currentLineIndex = newIndex
             activeInterlude = newInterlude
+            isInterludeRowVisible = newRowVisible
             lastHeartbeatTimestamp = CACurrentMediaTime()
             syncExternalEngines(nextLineIntervalSec: nextLineIntervalSec)
         } else if forceSync {
@@ -518,15 +524,6 @@ public final class AppleMusicMonitor: ObservableObject {
                 progress: playbackProgress,
                 nextLineIntervalSec: nextLineIntervalSec
             )
-            return
-        }
-
-        // Preserve "• • •" in external engines during the brief 160ms intro collapse window before line 0 begins.
-        if isInterludeDotsEnabled,
-           currentLineIndex == nil,
-           let firstLine = currentLyrics.lines.first,
-           firstLine.timeMs >= 5000,
-           interpolatedPlaybackTimeMs() + currentLyrics.offsetMs >= 0 {
             return
         }
 

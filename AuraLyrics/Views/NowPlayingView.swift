@@ -304,7 +304,7 @@ struct NowPlayingView: View {
                     .padding(.vertical, 100)
                 } else {
                     LazyVStack(spacing: 26) {
-                        if enableInterludeDots, let interlude = monitor.activeInterlude, interlude.afterLineIndex == nil {
+                        if enableInterludeDots, monitor.isInterludeRowVisible, let interlude = monitor.activeInterlude, interlude.afterLineIndex == nil {
                             interludeRowView(for: interlude)
                         }
 
@@ -386,7 +386,7 @@ struct NowPlayingView: View {
                             .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: rowOpacity)
                             .animation(reduceMotion || isUserScrolling ? nil : Self.lyricSpring, value: isCurrent)
 
-                            if enableInterludeDots, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
+                            if enableInterludeDots, monitor.isInterludeRowVisible, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
                                 interludeRowView(for: interlude)
                             }
                         }
@@ -413,7 +413,7 @@ struct NowPlayingView: View {
                     }
                     .padding(.top, topFocalPadding)
                     .padding(.bottom, 72)
-                    .animation(reduceMotion ? nil : Self.lyricSpring, value: monitor.activeInterlude)
+                    .animation(reduceMotion ? nil : Self.lyricSpring, value: monitor.isInterludeRowVisible)
                 }
             }
             .onScrollPhaseChange { oldPhase, newPhase in
@@ -533,7 +533,7 @@ struct NowPlayingView: View {
             TimelineView(.animation(minimumInterval: nil, paused: !monitor.isPlaying || scenePhase != .active)) { _ in
                 AppleMusicInterludeDotsView(
                     startMs: interlude.startMs,
-                    endMs: interlude.endMs,
+                    endMs: interlude.visualCollapseStartMs,
                     currentPlaybackTimeSec: monitor.interpolatedPlaybackTimeSec() + Double(monitor.currentLyrics.offsetMs) / 1000.0,
                     isIntro: interlude.afterLineIndex == nil
                 )
