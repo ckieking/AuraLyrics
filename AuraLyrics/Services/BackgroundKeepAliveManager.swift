@@ -111,7 +111,7 @@ public final class BackgroundKeepAliveManager: NSObject, ObservableObject {
 
     // MARK: - Keep Alive Routing
     public func refreshKeepAliveMode() {
-        let isLiveActivityActive = LiveActivityLyricsEngine.shared.isEnabled || LiveActivityLyricsEngine.shared.isActivityActive
+        let isLiveActivityActive = (LiveActivityLyricsEngine.shared.isEnabled && RuntimeEnvironmentDetector.shared.areLiveActivitiesAvailable) || LiveActivityLyricsEngine.shared.isActivityActive
         let isPiPActive = PiPLyricsEngine.shared.isPiPEnabled || PiPLyricsEngine.shared.isPiPActive
 
         if isLiveActivityActive {
@@ -152,7 +152,7 @@ public final class BackgroundKeepAliveManager: NSObject, ObservableObject {
     }
 
     // MARK: - Rolling Background Task Assertion
-    private func ensureRollingBackgroundTask() {
+    private func ensureRollingBackgroundTask(scheduleBGTask: Bool = true) {
         if rollingBgTask != .invalid {
             UIApplication.shared.endBackgroundTask(rollingBgTask)
             rollingBgTask = .invalid
@@ -169,12 +169,14 @@ public final class BackgroundKeepAliveManager: NSObject, ObservableObject {
         rollingTimer = Timer.scheduledTimer(withTimeInterval: 25.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isRunning else { return }
-                self.ensureRollingBackgroundTask()
+                self.ensureRollingBackgroundTask(scheduleBGTask: false)
             }
         }
 
-        // Schedule next task execution cycle via BGTaskScheduler.
-        scheduleNextBackgroundTask()
+        // Schedule next task execution cycle via BGTaskScheduler when initiating or refreshing from a non-timer trigger.
+        if scheduleBGTask {
+            scheduleNextBackgroundTask()
+        }
     }
 
     private func endRollingBackgroundTask() {
@@ -220,6 +222,7 @@ public final class BackgroundKeepAliveManager: NSObject, ObservableObject {
     }
 
     private func stopAudioPlayer() {
+        guard audioPlayer != nil else { return }
         audioPlayer?.stop()
         audioPlayer = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

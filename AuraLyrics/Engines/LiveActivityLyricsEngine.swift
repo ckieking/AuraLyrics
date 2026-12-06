@@ -41,7 +41,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     @Published public var secondaryMode: LiveActivitySecondaryMode {
         didSet {
             UserDefaults.standard.set(secondaryMode.rawValue, forKey: "liveActivitySecondaryMode")
-            triggerStateRefresh()
+            AppleMusicMonitor.shared.syncExternalEngines()
         }
     }
 
@@ -49,11 +49,23 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     @Published public private(set) var isActivityActive: Bool = false
     @Published public private(set) var lastErrorMessage: String? = nil
 
+    private struct ArtworkKey: Equatable {
+        let title: String
+        let artist: String
+        let album: String
+    }
+
     private var currentActivity: Activity<LyricsActivityAttributes>?
     private var lastSentState: LyricsActivityAttributes.ContentState?
     private var updateTask: Task<Void, Never>?
     private var pauseTimer: Timer?
     private var currentCachedArtworkPath: String?
+    private var lastArtworkTrackKey: ArtworkKey?
+    private var didAttemptArtworkWithData: Bool = false
+
+    private func artworkTrackKey(for track: TrackInfo) -> ArtworkKey {
+        ArtworkKey(title: track.title, artist: track.artist, album: track.album)
+    }
 
     /// Returns whether the system interface style is currently light mode.
     private var isSystemLightMode: Bool {
@@ -92,26 +104,36 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     ) {
         guard #available(iOS 16.2, *) else {
             lastErrorMessage = String(localized: "此 iOS 版本不支援即時動態")
+            if self.isEnabled { self.isEnabled = false }
             return
         }
 
         if RuntimeEnvironmentDetector.shared.isLiveContainer {
             lastErrorMessage = String(localized: "LiveContainer 虛擬環境無法載入 Widget Extension，請改用子母畫面 (PiP) 懸浮視窗")
+            if self.isEnabled { self.isEnabled = false }
             return
         }
 
         guard RuntimeEnvironmentDetector.shared.hasWidgetExtension else {
             lastErrorMessage = String(localized: "未偵測到 Widget Extension，請確認側載安裝時有保留 App Extensions")
+            if self.isEnabled { self.isEnabled = false }
             return
         }
 
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             lastErrorMessage = String(localized: "系統「即時動態」權限未開啟，請至 iOS 設定中允許")
+            if self.isEnabled { self.isEnabled = false }
+            return
+        }
+
+        guard currentActivity != nil || UIApplication.shared.applicationState != .background else {
             return
         }
 
         let artworkPath = cacheArtwork(from: track.artworkData)
         self.currentCachedArtworkPath = artworkPath
+        self.lastArtworkTrackKey = artworkTrackKey(for: track)
+        self.didAttemptArtworkWithData = (track.artworkData != nil)
 
         let lineText: String
         if let initial = initialLine, !initial.isEmpty {
@@ -171,6 +193,9 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         } catch {
             self.lastErrorMessage = String(format: String(localized: "啟動即時動態失敗: %@"), error.localizedDescription)
             self.isActivityActive = false
+            if self.isEnabled && UIApplication.shared.applicationState != .background {
+                self.isEnabled = false
+            }
         }
     }
 
@@ -200,17 +225,27 @@ public final class LiveActivityLyricsEngine: ObservableObject {
             resolvedSecondary = nil
         }
 
-        let artworkPath = currentCachedArtworkPath ?? cacheArtwork(from: track.artworkData)
+        let trackKey = artworkTrackKey(for: track)
+        var didRefreshArtwork = false
+        if trackKey != lastArtworkTrackKey || (!didAttemptArtworkWithData && track.artworkData != nil) {
+            currentCachedArtworkPath = cacheArtwork(from: track.artworkData)
+            lastArtworkTrackKey = trackKey
+            didAttemptArtworkWithData = (track.artworkData != nil)
+            didRefreshArtwork = true
+        }
+        let artworkPath = currentCachedArtworkPath
 
         let currentLight = isSystemLightMode
 
         // Skip redundant IPC updates if state payload is unchanged.
-        if let last = lastSentState,
+        if !didRefreshArtwork,
+           let last = lastSentState,
            last.currentLine == line,
            last.secondaryLine == resolvedSecondary,
            last.trackTitle == track.title,
            last.artistName == track.artist,
            last.isPlaying == isPlaying,
+           last.artworkPath == artworkPath,
            last.compactStyle == compactStyle.rawValue,
            last.isLightMode == currentLight {
             return
@@ -326,6 +361,8 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         updateTask = nil
         lastSentState = nil
         currentCachedArtworkPath = nil
+        lastArtworkTrackKey = nil
+        didAttemptArtworkWithData = false
 
         guard let activity = currentActivity else {
             Task {
@@ -378,6 +415,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     public func cleanUpOrphanedActivities() {
         Task {
             for activity in Activity<LyricsActivityAttributes>.activities {
+                guard activity.id != self.currentActivity?.id else { continue }
                 await activity.end(nil, dismissalPolicy: .immediate)
             }
         }
@@ -408,7 +446,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         guard let container = container else { return nil }
         let fileURL = container.appendingPathComponent("current_artwork.jpg")
         do {
-            try jpegData.write(to: fileURL)
+            try jpegData.write(to: fileURL, options: [.atomic])
             return fileURL.path
         } catch {
             return nil

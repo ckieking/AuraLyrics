@@ -104,7 +104,7 @@ public final class AppleMusicMonitor: ObservableObject {
                 guard let self = self else { return }
                 self.isInBackground = false
                 self.musicPlayer.beginGeneratingPlaybackNotifications()
-                self.handleTrackChanged(force: true)
+                self.handleTrackChanged(force: false)
                 self.handlePlaybackStateChanged()
             }
         }
@@ -261,7 +261,12 @@ public final class AppleMusicMonitor: ObservableObject {
         let duration = nowPlaying.playbackDuration
         let genre = nowPlaying.genre ?? ""
 
-        if !force && lastPersistentID != 0 && lastPersistentID == persistentID && currentTrack.title == title && currentTrack.artist == artist && (!currentLyrics.lines.isEmpty || isLoadingLyrics) {
+        let isPidConsistent = (persistentID == 0 || persistentID == lastPersistentID)
+        let isStoreIDConsistent = (playbackStoreID.isEmpty || playbackStoreID == lastPlaybackStoreID)
+        let isInfoSame = (currentTrack.title == title && currentTrack.artist == artist && currentTrack.title != TrackInfo.placeholder.title)
+        let isSameTrack = isPidConsistent && isStoreIDConsistent && isInfoSame
+
+        if !force && isSameTrack && (!currentLyrics.lines.isEmpty || isLoadingLyrics) {
             return
         }
 
@@ -612,11 +617,19 @@ public final class AppleMusicMonitor: ObservableObject {
         if let index = currentLineIndex, currentLyrics.lines.indices.contains(index) {
             let current = currentLyrics.lines[index]
             let nextLineText = (index + 1 < currentLyrics.lines.count) ? currentLyrics.lines[index + 1].text : nil
-            var secondaryText: String? = nil
-            if showTranslation, let trans = current.translation, !trans.isEmpty {
-                secondaryText = trans
-            } else {
-                secondaryText = nextLineText
+            let hasTranslation = showTranslation && (current.translation?.isEmpty == false)
+            let secondaryText = hasTranslation ? current.translation : nextLineText
+
+            let liveActivitySecondary: String?
+            switch LiveActivityLyricsEngine.shared.secondaryMode {
+            case .bilingualOrNext:
+                liveActivitySecondary = secondaryText
+            case .bilingualOnly:
+                liveActivitySecondary = hasTranslation ? current.translation : nil
+            case .nextOnly:
+                liveActivitySecondary = nextLineText
+            case .none:
+                liveActivitySecondary = nil
             }
 
             PiPLyricsEngine.shared.updateLyrics(
@@ -626,7 +639,7 @@ public final class AppleMusicMonitor: ObservableObject {
             )
             LiveActivityLyricsEngine.shared.updateLyrics(
                 line: current.text,
-                secondaryLine: secondaryText,
+                secondaryLine: liveActivitySecondary,
                 track: currentTrack,
                 isPlaying: isPlaying,
                 progress: playbackProgress,
