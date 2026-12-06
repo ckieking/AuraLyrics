@@ -32,6 +32,31 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Read Project Metadata
+        run: |
+          python3 - << 'EOF'
+          import os
+          import re
+
+          with open("project.yml", "r", encoding="utf-8") as f:
+              content = f.read()
+
+          ver_match = re.search(r'^\s*MARKETING_VERSION:\s*["\']?([0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.]+)?)["\']?\s*(?:#.*)?$', content, re.MULTILINE)
+          ios_match = re.search(r'^\s*iOS:\s*["\']?([0-9]+(?:\.[0-9]+)*)["\']?\s*(?:#.*)?$', content, re.MULTILINE)
+
+          if not ver_match or not ios_match:
+              raise RuntimeError("Failed to parse MARKETING_VERSION or deploymentTarget.iOS from project.yml")
+
+          app_version = ver_match.group(1)
+          min_ios_version = ios_match.group(1)
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"APP_VERSION={app_version}\n")
+              env_file.write(f"MIN_IOS_VERSION={min_ios_version}\n")
+
+          print(f"Resolved APP_VERSION={app_version}, MIN_IOS_VERSION={min_ios_version}")
+          EOF
+
       - name: Generate Xcode Project
         run: xcodegen generate
 
@@ -43,7 +68,7 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath build/AuraLyrics.xcarchive \
-            MARKETING_VERSION="0.10.0" \
+            MARKETING_VERSION="${APP_VERSION}" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -52,8 +77,7 @@ jobs:
       - name: Package Unified IPA
         run: |
           mkdir -p ipa_output
-          VERSION="0.10.0-beta"
-          APP_VERSION="0.10.0"
+          VERSION="${APP_VERSION}-beta"
           BUILD="${{ github.run_number }}"
           echo "Packaging AuraLyrics version: ${VERSION} (Build ${BUILD})"
           mkdir -p package/Payload
@@ -87,6 +111,7 @@ jobs:
                   "NSLocationWhenInUseUsageDescription",
                   "NSLocationAlwaysAndWhenInUseUsageDescription",
                   "UIBackgroundModes",
+                  "BGTaskSchedulerPermittedIdentifiers",
                   "NSSupportsLiveActivities",
                   "NSSupportsLiveActivitiesFrequentUpdates",
                   "LSRequiresIPhoneOS",
@@ -174,7 +199,7 @@ jobs:
           export BUILD_NUM="$RUN_NUM"
           export SHORT_SHA=$(echo "$COMMIT_SHA" | cut -c1-7)
           export NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          export VERSION_STR="0.10.0-nightly.${BUILD_NUM}"
+          export VERSION_STR="${APP_VERSION}-nightly.${BUILD_NUM}"
           export DESC_STR="Nightly (Build #${BUILD_NUM}-${SHORT_SHA})"
 
           IPA_SRC=$(ls ipa_output/*.ipa | head -n 1)
@@ -208,6 +233,7 @@ jobs:
           ipa_size = int(os.environ.get("IPA_SIZE") or 0)
           version_str = os.environ["VERSION_STR"]
           desc_str = os.environ["DESC_STR"]
+          min_ios_version = os.environ["MIN_IOS_VERSION"]
           repo = os.environ.get("GITHUB_REPOSITORY", "ckieking/AuraLyrics")
 
           download_url = f"https://github.com/{repo}/releases/download/nightly/AuraLyrics-nightly.ipa"
@@ -218,7 +244,7 @@ jobs:
               "downloadURL": download_url,
               "localizedDescription": desc_str,
               "size": ipa_size,
-              "minOSVersion": "16.1"
+              "minOSVersion": min_ios_version
           }
 
           manifest_path = "docs/apps-nightly.json"
@@ -236,6 +262,7 @@ jobs:
                   app["version"] = version_str
                   app["versionDate"] = now
                   app["size"] = ipa_size
+                  app["minOSVersion"] = min_ios_version
                   app["downloadURL"] = download_url
                   app["versionDescription"] = desc_str
                   app["versions"] = [single_version_entry]
