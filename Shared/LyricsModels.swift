@@ -301,8 +301,8 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
         return resultIndex
     }
 
-    public static let interludeCollapseLeadMs = 240
-    public static let interludeFocusLeadMs = 80
+    public static let interludeCollapseLeadMs = 120
+    public static let interludeFocusLeadMs = 120
     private static let minimumInterludeGapMs = 5000
     private static let minimumPlainLrcStartGapMs = 8000
 

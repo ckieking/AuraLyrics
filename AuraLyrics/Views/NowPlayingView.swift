@@ -32,6 +32,7 @@ struct NowPlayingView: View {
     @State private var currentPalette: ArtworkPalette = .fallback
 
     private static let lyricSpring = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    private static let focalAnchor = UnitPoint(x: 0.5, y: 0.22)
 
     var body: some View {
         NavigationStack {
@@ -195,10 +196,10 @@ struct NowPlayingView: View {
                                 }
                                 monitor.seek(toMs: line.timeMs)
                                 if reduceMotion {
-                                    proxy.scrollTo(index, anchor: .center)
+                                    proxy.scrollTo(index, anchor: Self.focalAnchor)
                                 } else {
                                     withAnimation(.easeInOut(duration: 0.35)) {
-                                        proxy.scrollTo(index, anchor: .center)
+                                        proxy.scrollTo(index, anchor: Self.focalAnchor)
                                     }
                                 }
                             }
@@ -243,7 +244,7 @@ struct NowPlayingView: View {
                         }
                     }
                     .padding(.top, topFocalPadding)
-                    .padding(.bottom, 72)
+                    .padding(.bottom, max(160, geo.size.height * 0.58))
                     .animation(reduceMotion ? nil : Self.lyricSpring, value: monitor.isInterludeRowVisible)
                 }
             }
@@ -285,10 +286,10 @@ struct NowPlayingView: View {
                 let isVisible = tracker.visibleIndices.contains(index) || index <= 1
                 if isVisible && !tracker.isUserScrolling {
                     if reduceMotion {
-                        proxy.scrollTo(index, anchor: .center)
+                        proxy.scrollTo(index, anchor: Self.focalAnchor)
                     } else {
                         withAnimation(Self.lyricSpring) {
-                            proxy.scrollTo(index, anchor: .center)
+                            proxy.scrollTo(index, anchor: Self.focalAnchor)
                         }
                     }
                 }
@@ -308,10 +309,10 @@ struct NowPlayingView: View {
                 guard isVisible else { return }
                 let targetID = interludeScrollID(for: interlude)
                 if reduceMotion {
-                    proxy.scrollTo(targetID, anchor: .center)
+                    proxy.scrollTo(targetID, anchor: Self.focalAnchor)
                 } else {
                     withAnimation(Self.lyricSpring) {
-                        proxy.scrollTo(targetID, anchor: .center)
+                        proxy.scrollTo(targetID, anchor: Self.focalAnchor)
                     }
                 }
             }
@@ -526,17 +527,17 @@ struct NowPlayingView: View {
         }
     }
 
-    /// Scrolls to current playing lyric line and centers it in view.
+    /// Scrolls to current playing lyric line and aligns it to the upper-third focal anchor.
     private func forceScrollToCurrentLine(proxy: ScrollViewProxy, animated: Bool = true) {
         guard let currentIndex = monitor.currentLineIndex,
               monitor.currentLyrics.lines.indices.contains(currentIndex) else { return }
 
         isCurrentLineInViewport = true
         if reduceMotion || !animated {
-            proxy.scrollTo(currentIndex, anchor: .center)
+            proxy.scrollTo(currentIndex, anchor: Self.focalAnchor)
         } else {
             withAnimation(.easeInOut(duration: 0.40)) {
-                proxy.scrollTo(currentIndex, anchor: .center)
+                proxy.scrollTo(currentIndex, anchor: Self.focalAnchor)
             }
         }
     }
