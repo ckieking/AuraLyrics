@@ -171,11 +171,11 @@ public struct InterludeWindow: Equatable, Sendable {
     public let nextLineIndex: Int
     /// Interlude start timestamp in milliseconds (0 for intro).
     public let startMs: Int
-    /// Interlude end timestamp in milliseconds (start of nextLineIndex).
+    /// Interlude end timestamp in milliseconds (when vocal focus transitions).
     public let endMs: Int
     /// Timestamp in milliseconds when the visual dot row begins collapsing ahead of vocal onset.
     public var visualCollapseStartMs: Int {
-        max(startMs + 1, endMs - SyncedLyrics.interludeCollapseLeadMs)
+        max(startMs + 1, endMs - (SyncedLyrics.interludeCollapseLeadMs - SyncedLyrics.interludeFocusLeadMs))
     }
 
     public init(afterLineIndex: Int?, nextLineIndex: Int, startMs: Int, endMs: Int) {
@@ -301,7 +301,8 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
         return resultIndex
     }
 
-    public static let interludeCollapseLeadMs = 160
+    public static let interludeCollapseLeadMs = 240
+    public static let interludeFocusLeadMs = 80
     private static let minimumInterludeGapMs = 5000
     private static let minimumPlainLrcStartGapMs = 8000
 
@@ -329,38 +330,56 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
             afterLineIndex: currentIndex,
             nextLineIndex: currentIndex + 1,
             startMs: lineEndMs,
-            endMs: nextLine.timeMs
+            endMs: nextLine.timeMs - Self.interludeFocusLeadMs
         )
+    }
+
+    /// Returns unified lyric line index, active interlude window, and dot-row visibility at the given timestamp.
+    public func playbackFocusState(
+        at currentPlaybackTimeMs: Int,
+        globalOffsetMs: Int = 0,
+        includeInterludes: Bool = true
+    ) -> (lineIndex: Int?, interlude: InterludeWindow?, isInterludeRowVisible: Bool) {
+        guard !lines.isEmpty else { return (nil, nil, false) }
+        let adjustedTime = currentPlaybackTimeMs + globalOffsetMs + offsetMs
+
+        if adjustedTime < lines[0].timeMs {
+            guard includeInterludes, adjustedTime >= 0, lines[0].timeMs >= Self.minimumInterludeGapMs else {
+                return (nil, nil, false)
+            }
+            let focusCutoffMs = lines[0].timeMs - Self.interludeFocusLeadMs
+            if adjustedTime >= focusCutoffMs {
+                return (0, nil, false)
+            }
+            let window = InterludeWindow(
+                afterLineIndex: nil,
+                nextLineIndex: 0,
+                startMs: 0,
+                endMs: focusCutoffMs
+            )
+            return (nil, window, adjustedTime < window.visualCollapseStartMs)
+        }
+
+        guard let currentIndex = currentLineIndex(at: currentPlaybackTimeMs, globalOffsetMs: globalOffsetMs) else {
+            return (nil, nil, false)
+        }
+
+        if includeInterludes, let window = interludeWindow(after: currentIndex) {
+            let nextLineTimeMs = lines[window.nextLineIndex].timeMs
+            if adjustedTime >= window.endMs && adjustedTime < nextLineTimeMs {
+                return (window.nextLineIndex, nil, false)
+            }
+            if adjustedTime >= window.startMs && adjustedTime < window.endMs {
+                return (currentIndex, window, adjustedTime < window.visualCollapseStartMs)
+            }
+        }
+
+        return (currentIndex, nil, false)
     }
 
     /// Returns the active intro or interlude window at the given playback timestamp, or nil when singing.
     public func activeInterlude(at currentPlaybackTimeMs: Int, globalOffsetMs: Int = 0) -> InterludeWindow? {
-        guard !lines.isEmpty else { return nil }
-        let adjustedTime = currentPlaybackTimeMs + globalOffsetMs + offsetMs
-
-        // Intro window before the first lyric line.
-        if adjustedTime < lines[0].timeMs {
-            guard adjustedTime >= 0, lines[0].timeMs >= Self.minimumInterludeGapMs else {
-                return nil
-            }
-            return InterludeWindow(
-                afterLineIndex: nil,
-                nextLineIndex: 0,
-                startMs: 0,
-                endMs: lines[0].timeMs
-            )
-        }
-
-        guard let currentIndex = currentLineIndex(at: currentPlaybackTimeMs, globalOffsetMs: globalOffsetMs),
-              let window = interludeWindow(after: currentIndex) else {
-            // No interlude indicator after the final lyric line (outro).
-            return nil
-        }
-
-        guard adjustedTime >= window.startMs && adjustedTime < window.endMs else {
-            return nil
-        }
-        return window
+        return playbackFocusState(at: currentPlaybackTimeMs, globalOffsetMs: globalOffsetMs, includeInterludes: true).interlude
     }
 
     /// Returns the next state transition timestamp in lyric-timeline milliseconds, or nil after the final line.
@@ -378,6 +397,10 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
                 if adjustedTime < introCollapseMs {
                     return introCollapseMs
                 }
+                let introFocusMs = max(1, lines[0].timeMs - Self.interludeFocusLeadMs)
+                if adjustedTime < introFocusMs {
+                    return introFocusMs
+                }
             }
             return lines[0].timeMs
         }
@@ -393,6 +416,9 @@ public struct SyncedLyrics: Identifiable, Codable, Equatable, Sendable {
             }
             if adjustedTime < window.visualCollapseStartMs {
                 return window.visualCollapseStartMs
+            }
+            if adjustedTime < window.endMs {
+                return window.endMs
             }
         }
 

@@ -409,11 +409,14 @@ public final class AppleMusicMonitor: ObservableObject {
     private func refreshCurrentLineIndex(forceSync: Bool = false) {
         let accurateTimeMs = interpolatedPlaybackTimeMs()
         let adjustedTime = accurateTimeMs + currentLyrics.offsetMs
-        let newIndex = currentLyrics.currentLineIndex(at: accurateTimeMs, globalOffsetMs: 0)
-        let newInterlude = isInterludeDotsEnabled
-            ? currentLyrics.activeInterlude(at: accurateTimeMs, globalOffsetMs: 0)
-            : nil
-        let newRowVisible = newInterlude.map { adjustedTime < $0.visualCollapseStartMs } ?? false
+        let focusState = currentLyrics.playbackFocusState(
+            at: accurateTimeMs,
+            globalOffsetMs: 0,
+            includeInterludes: isInterludeDotsEnabled
+        )
+        let newIndex = focusState.lineIndex
+        let newInterlude = focusState.interlude
+        let newRowVisible = focusState.isInterludeRowVisible
 
         // Calculate interval to next state transition for Live Activity staleDate determination.
         var nextLineIntervalSec: TimeInterval? = nil
