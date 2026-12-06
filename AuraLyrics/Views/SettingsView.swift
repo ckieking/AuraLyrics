@@ -206,7 +206,7 @@ private struct SystemDiagnosticsView: View {
                     HStack(spacing: 5) {
                         Image(systemName: envDetector.areLiveActivitiesAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                             .foregroundColor(envDetector.areLiveActivitiesAvailable ? .green : .orange)
-                        Text(envDetector.areLiveActivitiesAvailable ? String(localized: "支援") : String(localized: "不支援"))
+                        Text(liveActivityStatusText)
                             .fontWeight(.medium)
                             .foregroundColor(envDetector.areLiveActivitiesAvailable ? .green : .orange)
                     }
@@ -253,10 +253,22 @@ private struct SystemDiagnosticsView: View {
             } footer: {
                 if envDetector.isLiveContainer {
                     Text("若處於 LiveContainer 環境中，iOS 系統可能限制 WidgetKit / ActivityKit 擴展程序的註冊。")
+                } else if !envDetector.hasWidgetExtension {
+                    Text("未偵測到 Widget Extension，側載安裝時可能已略過 App Extensions，請改用子母畫面 (PiP) 或保留 Extension 後重裝。")
                 }
             }
         }
         .navigationTitle("系統診斷")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var liveActivityStatusText: String {
+        if envDetector.areLiveActivitiesAvailable {
+            return String(localized: "支援")
+        }
+        if !envDetector.isLiveContainer && !envDetector.hasWidgetExtension {
+            return String(localized: "缺少 Extension")
+        }
+        return String(localized: "不支援")
     }
 }

@@ -100,6 +100,11 @@ public final class LiveActivityLyricsEngine: ObservableObject {
             return
         }
 
+        guard RuntimeEnvironmentDetector.shared.hasWidgetExtension else {
+            lastErrorMessage = String(localized: "未偵測到 Widget Extension，請確認側載安裝時有保留 App Extensions")
+            return
+        }
+
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             lastErrorMessage = String(localized: "系統「即時動態」權限未開啟，請至 iOS 設定中允許")
             return

@@ -2704,6 +2704,70 @@
           }
         }
       }
+    },
+    "原生側載環境（未偵測到 Widget Extension，僅支援子母畫面 PiP）": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生側載環境（未偵測到 Widget Extension，僅支援子母畫面 PiP）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native Sideload (Widget Extension missing, Picture in Picture PiP only)"
+          }
+        }
+      }
+    },
+    "未偵測到 Widget Extension，請確認側載安裝時有保留 App Extensions": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未偵測到 Widget Extension，請確認側載安裝時有保留 App Extensions"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Widget Extension not found. Please keep App Extensions when sideloading."
+          }
+        }
+      }
+    },
+    "未偵測到 Widget Extension，側載安裝時可能已略過 App Extensions，請改用子母畫面 (PiP) 或保留 Extension 後重裝。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未偵測到 Widget Extension，側載安裝時可能已略過 App Extensions，請改用子母畫面 (PiP) 或保留 Extension 後重裝。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Widget Extension not found. It may have been stripped during sideloading; use Picture in Picture (PiP) or reinstall with App Extensions kept."
+          }
+        }
+      }
+    },
+    "缺少 Extension": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 Extension"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing Extension"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
