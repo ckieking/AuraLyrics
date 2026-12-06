@@ -368,6 +368,9 @@ struct NowPlayingView: View {
                             }
                             .onAppear {
                                 tracker.visibleIndices.insert(index)
+                                if !tracker.isUserScrolling && !isCurrentLineInViewport && isFocalRowInViewport {
+                                    isCurrentLineInViewport = true
+                                }
                             }
                             .onDisappear {
                                 tracker.visibleIndices.remove(index)
