@@ -41,8 +41,8 @@ jobs:
           with open("project.yml", "r", encoding="utf-8") as f:
               content = f.read()
 
-          ver_match = re.search(r'^\s*MARKETING_VERSION:\s*["\']?([0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.]+)?)["\']?(?:\s*#.*)?$', content, re.MULTILINE)
-          ios_match = re.search(r'^\s*iOS:\s*["\']?([0-9]+(?:\.[0-9]+)*)["\']?(?:\s*#.*)?$', content, re.MULTILINE)
+          ver_match = re.search(r'^\s*MARKETING_VERSION:\s*["\']?([0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.]+)?)["\']?\s*(?:#.*)?$', content, re.MULTILINE)
+          ios_match = re.search(r'^\s*iOS:\s*["\']?([0-9]+(?:\.[0-9]+)*)["\']?\s*(?:#.*)?$', content, re.MULTILINE)
 
           if not ver_match or not ios_match:
               raise RuntimeError("Failed to parse MARKETING_VERSION or deploymentTarget.iOS from project.yml")
