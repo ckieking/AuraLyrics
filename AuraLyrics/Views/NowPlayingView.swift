@@ -31,6 +31,10 @@ struct NowPlayingView: View {
     /// Extracted artwork color palette for ambient gradient backdrop.
     @State private var currentPalette: ArtworkPalette = .fallback
 
+    /// Triggers staggered cascading wave offsets on upcoming lyric rows during auto-scroll.
+    @State private var cascadeTrigger: UInt64 = 0
+    @State private var cascadeTargetIndex: Int? = nil
+
     private static let lyricSpring = Animation.spring(response: 0.45, dampingFraction: 0.88)
     private static let scrollSpring = Animation.spring(response: 0.62, dampingFraction: 0.88)
     private static let focalAnchor = UnitPoint(x: 0.5, y: 0.22)
@@ -212,6 +216,26 @@ struct NowPlayingView: View {
                             // Apply blur outside the spring animation block to avoid animating offscreen blur radii on every frame.
                             .blur(radius: isCurrent ? 0 : rowBlur)
                             .animation(nil, value: rowBlur)
+                            .keyframeAnimator(initialValue: CGFloat(0), trigger: cascadeTrigger) { content, yOffset in
+                                content.offset(y: yOffset)
+                            } keyframes: { _ in
+                                if let target = cascadeTargetIndex,
+                                   !reduceMotion,
+                                   !isUserScrolling,
+                                   scenePhase == .active {
+                                    let distance = index - target
+                                    if distance > 0 && distance <= 7 {
+                                        let lag = min(24.0, CGFloat(distance) * 4.5)
+                                        let holdDuration = 0.03 + Double(distance) * 0.025
+                                        CubicKeyframe(lag, duration: holdDuration)
+                                        SpringKeyframe(0, duration: 0.56, spring: .init(duration: 0.56, bounce: 0.10))
+                                    } else {
+                                        SpringKeyframe(0, duration: 0.01)
+                                    }
+                                } else {
+                                    SpringKeyframe(0, duration: 0.01)
+                                }
+                            }
 
                             if enableInterludeDots, monitor.isInterludeRowVisible, let interlude = monitor.activeInterlude, interlude.afterLineIndex == index {
                                 interludeRowView(for: interlude)
@@ -276,10 +300,18 @@ struct NowPlayingView: View {
                 guard let index = newIndex else { return }
                 // Let line 0 glide up naturally when collapsing directly from active intro dots.
                 if oldIndex == nil && index == 0 && wasIntroDotsActive && tracker.visibleIndices.contains(0) {
+                    if !reduceMotion && !tracker.isUserScrolling {
+                        cascadeTargetIndex = 0
+                        cascadeTrigger &+= 1
+                    }
                     return
                 }
                 let isVisible = tracker.visibleIndices.contains(index) || index <= 1
                 if isVisible && !tracker.isUserScrolling {
+                    if !reduceMotion, let prev = oldIndex, index > prev, (index - prev) <= 2 {
+                        cascadeTargetIndex = index
+                        cascadeTrigger &+= 1
+                    }
                     scrollToItem(index, proxy: proxy)
                 }
             }
