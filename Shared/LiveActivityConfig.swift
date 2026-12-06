@@ -11,11 +11,11 @@ public enum DynamicIslandCompactStyle: String, CaseIterable, Identifiable, Codab
     public var title: String {
         switch self {
         case .artworkAndText:
-            return String(localized: "專輯封面 + 當前歌詞 (預設)")
+            return String(localized: "封面與歌詞")
         case .iconAndText:
-            return String(localized: "音符圖示 + 當前歌詞")
+            return String(localized: "圖示與歌詞")
         case .textOnly:
-            return String(localized: "僅當前歌詞")
+            return String(localized: "僅歌詞")
         }
     }
 }
@@ -31,11 +31,11 @@ public enum LiveActivityPausePolicy: String, CaseIterable, Identifiable, Codable
     public var title: String {
         switch self {
         case .keepActiveWithTimeout:
-            return String(localized: "保留 5 分鐘後自動關閉 (預設)")
+            return String(localized: "保留 5 分鐘")
         case .keepActiveAlways:
-            return String(localized: "持續保留直至手動關閉")
+            return String(localized: "持續保留")
         case .dismissImmediately:
-            return String(localized: "音樂暫停時立即收起")
+            return String(localized: "立即收起")
         }
     }
 }
@@ -50,9 +50,9 @@ public enum LiveActivityResumePolicy: String, CaseIterable, Identifiable, Codabl
     public var title: String {
         switch self {
         case .autoResume:
-            return String(localized: "繼續播放時自動重新啟動 (預設)")
+            return String(localized: "自動恢復")
         case .manualOnly:
-            return String(localized: "僅由使用者手動開啟")
+            return String(localized: "手動開啟")
         }
     }
 }
@@ -69,13 +69,13 @@ public enum LiveActivitySecondaryMode: String, CaseIterable, Identifiable, Codab
     public var title: String {
         switch self {
         case .bilingualOrNext:
-            return String(localized: "雙語翻譯優先，無翻譯則顯示下一句 (預設)")
+            return String(localized: "雙語優先")
         case .bilingualOnly:
-            return String(localized: "僅顯示雙語翻譯")
+            return String(localized: "僅雙語翻譯")
         case .nextOnly:
-            return String(localized: "僅顯示下一句歌詞預覽")
+            return String(localized: "僅下一句")
         case .none:
-            return String(localized: "不顯示副行")
+            return String(localized: "不顯示")
         }
     }
 }

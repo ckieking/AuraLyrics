@@ -12,9 +12,6 @@ struct SettingsView: View {
     @State private var showResetCacheAlert = false
     @State private var cacheClearedToast = false
     @AppStorage("showBilingualLyrics") private var showTranslation = true
-    @AppStorage("enableLyricDefocusBlur") private var enableLyricDefocusBlur = true
-    @AppStorage("inactiveLyricOpacity") private var inactiveLyricOpacity = 0.10
-    @AppStorage("enableInterludeDots") private var enableInterludeDots = true
 
     var body: some View {
         NavigationStack {
@@ -78,79 +75,6 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("歌詞與翻譯")
-                }
-
-                // MARK: - Display & Sync
-                Section {
-                    Toggle("前奏與間奏拍點指示器", isOn: $enableInterludeDots)
-                        .onChange(of: enableInterludeDots) { _, _ in
-                            musicMonitor.refreshInterludeState()
-                        }
-                    Toggle("非焦點歌詞模糊效果", isOn: $enableLyricDefocusBlur)
-
-                    if enableLyricDefocusBlur {
-                        InactiveLyricOpacitySlider(opacity: $inactiveLyricOpacity)
-                    }
-
-                    // Global Lyrics Sync Offset
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("歌詞延遲微調")
-                                .font(.subheadline)
-                            Spacer()
-                            Text(String(format: "%+.1f 秒", Double(musicMonitor.globalOffsetMs) / 1000.0))
-                                .font(.system(.subheadline, design: .monospaced).weight(.bold))
-                                .foregroundColor(musicMonitor.globalOffsetMs == 0 ? .secondary : .pink)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color(.tertiarySystemFill))
-                                .clipShape(Capsule())
-                        }
-
-                        HStack(spacing: 10) {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                musicMonitor.adjustGlobalOffset(byMs: -100)
-                            } label: {
-                                Text("-0.1s")
-                                    .font(.system(.subheadline, design: .rounded).weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 38)
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel(String(localized: "所有歌曲歌詞延後 0.1 秒"))
-
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                musicMonitor.resetGlobalOffset()
-                            } label: {
-                                Text("重設")
-                                    .font(.system(.subheadline, design: .rounded).weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 38)
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(.secondary)
-                            .accessibilityLabel(String(localized: "重設全域歌詞延遲為零秒"))
-
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                musicMonitor.adjustGlobalOffset(byMs: 100)
-                            } label: {
-                                Text("+0.1s")
-                                    .font(.system(.subheadline, design: .rounded).weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 38)
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel(String(localized: "所有歌曲歌詞提前 0.1 秒"))
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } header: {
-                    Text("顯示與同步")
-                } footer: {
-                    Text("延遲微調套用於所有歌曲，正值提前、負值延後。")
                 }
 
                 // MARK: - System & Storage
@@ -282,7 +206,7 @@ private struct SystemDiagnosticsView: View {
                     HStack(spacing: 5) {
                         Image(systemName: envDetector.areLiveActivitiesAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                             .foregroundColor(envDetector.areLiveActivitiesAvailable ? .green : .orange)
-                        Text(envDetector.areLiveActivitiesAvailable ? String(localized: "支援") : String(localized: "受限或不支援"))
+                        Text(envDetector.areLiveActivitiesAvailable ? String(localized: "支援") : String(localized: "不支援"))
                             .fontWeight(.medium)
                             .foregroundColor(envDetector.areLiveActivitiesAvailable ? .green : .orange)
                     }
@@ -301,7 +225,7 @@ private struct SystemDiagnosticsView: View {
                     HStack(spacing: 5) {
                         Image(systemName: pipEngine.isPiPPossible ? "checkmark.circle.fill" : "xmark.circle.fill")
                             .foregroundColor(pipEngine.isPiPPossible ? .green : .red)
-                        Text(pipEngine.isPiPPossible ? String(localized: "支援") : String(localized: "受限或不支援"))
+                        Text(pipEngine.isPiPPossible ? String(localized: "支援") : String(localized: "不支援"))
                             .fontWeight(.medium)
                             .foregroundColor(pipEngine.isPiPPossible ? .green : .red)
                     }
@@ -334,66 +258,5 @@ private struct SystemDiagnosticsView: View {
         }
         .navigationTitle("系統診斷")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-// MARK: - Inactive Lyrics Opacity Slider
-private struct InactiveLyricOpacitySlider: View {
-    @Binding var opacity: Double
-
-    private let defaultValue: Double = 0.10
-    private let range: ClosedRange<Double> = 0.05...0.60
-    private let snapRange: ClosedRange<Double> = 0.088...0.112
-
-    @State private var isSnapped: Bool = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("非焦點透明度")
-                Spacer()
-                Text("\(Int(round(opacity * 100)))%")
-                    .font(.system(.subheadline, design: .monospaced).weight(.medium))
-                    .foregroundColor(.secondary)
-            }
-
-            GeometryReader { geo in
-                let trackWidth = max(0, geo.size.width - 28)
-                let defaultRatio = (defaultValue - range.lowerBound) / (range.upperBound - range.lowerBound)
-                let markX = 14 + trackWidth * CGFloat(defaultRatio)
-
-                ZStack(alignment: .leading) {
-                    Rectangle()
-                        .fill(abs(opacity - defaultValue) < 0.003 ? Color.pink : Color.secondary.opacity(0.35))
-                        .frame(width: 2, height: 12)
-                        .cornerRadius(1)
-                        .position(x: markX, y: geo.size.height / 2)
-                        .allowsHitTesting(false)
-
-                    Slider(
-                        value: Binding(
-                            get: { opacity },
-                            set: { newVal in
-                                if snapRange.contains(newVal) {
-                                    if !isSnapped {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        isSnapped = true
-                                    }
-                                    opacity = defaultValue
-                                } else {
-                                    isSnapped = false
-                                    opacity = newVal
-                                }
-                            }
-                        ),
-                        in: range
-                    )
-                    .tint(.pink)
-                    .accessibilityLabel(String(localized: "非焦點透明度"))
-                }
-            }
-            .frame(height: 32)
-        }
-        .padding(.vertical, 2)
     }
 }

@@ -897,22 +897,6 @@
         }
       }
     },
-    "非焦點歌詞模糊效果": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "非焦點歌詞模糊效果"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Non-Focused Lyrics Blur"
-          }
-        }
-      }
-    },
     "非焦點歌詞透明度": {
       "localizations": {
         "zh-Hant": {
@@ -961,22 +945,6 @@
         }
       }
     },
-    "歌詞延遲微調": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "歌詞延遲微調"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lyrics Delay Offset"
-          }
-        }
-      }
-    },
     "%+.1f 秒": {
       "localizations": {
         "zh-Hant": {
@@ -1021,70 +989,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "+0.1s"
-          }
-        }
-      }
-    },
-    "重設": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重設"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reset"
-          }
-        }
-      }
-    },
-    "所有歌曲歌詞延後 0.1 秒": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所有歌曲歌詞延後 0.1 秒"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delay lyrics by 0.1s for all songs"
-          }
-        }
-      }
-    },
-    "重設全域歌詞延遲為零秒": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重設全域歌詞延遲為零秒"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reset global lyrics delay to zero seconds"
-          }
-        }
-      }
-    },
-    "所有歌曲歌詞提前 0.1 秒": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所有歌曲歌詞提前 0.1 秒"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advance lyrics by 0.1s for all songs"
           }
         }
       }
@@ -1165,22 +1069,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Supported"
-          }
-        }
-      }
-    },
-    "受限或不支援": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "受限或不支援"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restricted or Unsupported"
           }
         }
       }
@@ -1409,54 +1297,6 @@
         }
       }
     },
-    "啟用即時動態與動態島歌詞": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "啟用即時動態與動態島歌詞"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable Live Activities & Dynamic Island Lyrics"
-          }
-        }
-      }
-    },
-    "動態島顯示樣式": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "動態島顯示樣式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dynamic Island Compact Style"
-          }
-        }
-      }
-    },
-    "副行顯示模式": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "副行顯示模式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Secondary Line Display Mode"
-          }
-        }
-      }
-    },
     "暫停與繼續行為": {
       "localizations": {
         "zh-Hant": {
@@ -1473,38 +1313,6 @@
         }
       }
     },
-    "音樂暫停時處理方式": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音樂暫停時處理方式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When Music Pauses"
-          }
-        }
-      }
-    },
-    "音樂繼續播放時處理方式": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音樂繼續播放時處理方式"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When Music Resumes"
-          }
-        }
-      }
-    },
     "即時動態被關閉後可能需要重新開啟此 App 來恢復": {
       "localizations": {
         "zh-Hant": {
@@ -1517,22 +1325,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "If Live Activities are closed, you may need to reopen AuraLyrics to resume"
-          }
-        }
-      }
-    },
-    "背景定位保活授權": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "背景定位保活授權"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Background Location Authorization"
           }
         }
       }
@@ -1565,70 +1357,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Background Operation"
-          }
-        }
-      }
-    },
-    "僅使用期間允許": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅使用期間允許"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "While Using App"
-          }
-        }
-      }
-    },
-    "永遠允許 (最佳)": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "永遠允許 (最佳)"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Always (Best)"
-          }
-        }
-      }
-    },
-    "從不 (無法背景更新)": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "從不 (無法背景更新)"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Never (No Background Updates)"
-          }
-        }
-      }
-    },
-    "尚未要求授權": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "尚未要求授權"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not Determined"
           }
         }
       }
@@ -1869,198 +1597,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "No lyrics found matching \"%@\". Try simplifying keywords or removing special characters."
-          }
-        }
-      }
-    },
-    "專輯封面 + 當前歌詞 (預設)": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "專輯封面 + 當前歌詞 (預設)"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Album Artwork + Current Line (Default)"
-          }
-        }
-      }
-    },
-    "音符圖示 + 當前歌詞": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音符圖示 + 當前歌詞"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Music Icon + Current Line"
-          }
-        }
-      }
-    },
-    "僅當前歌詞": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅當前歌詞"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lyrics Only"
-          }
-        }
-      }
-    },
-    "保留 5 分鐘後自動關閉 (預設)": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保留 5 分鐘後自動關閉 (預設)"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep Active for 5 Minutes (Default)"
-          }
-        }
-      }
-    },
-    "持續保留直至手動關閉": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "持續保留直至手動關閉"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep Active Until Dismissed"
-          }
-        }
-      }
-    },
-    "音樂暫停時立即收起": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音樂暫停時立即收起"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dismiss Immediately on Pause"
-          }
-        }
-      }
-    },
-    "繼續播放時自動重新啟動 (預設)": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "繼續播放時自動重新啟動 (預設)"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto Resume on Playback (Default)"
-          }
-        }
-      }
-    },
-    "僅由使用者手動開啟": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅由使用者手動開啟"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Manual Resume Only"
-          }
-        }
-      }
-    },
-    "雙語翻譯優先，無翻譯則顯示下一句 (預設)": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "雙語翻譯優先，無翻譯則顯示下一句 (預設)"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bilingual Translation First, or Next Line (Default)"
-          }
-        }
-      }
-    },
-    "僅顯示雙語翻譯": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅顯示雙語翻譯"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bilingual Translation Only"
-          }
-        }
-      }
-    },
-    "僅顯示下一句歌詞預覽": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅顯示下一句歌詞預覽"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Next Line Preview Only"
-          }
-        }
-      }
-    },
-    "不顯示副行": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不顯示副行"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Secondary Line"
           }
         }
       }
@@ -2689,54 +2225,6 @@
         }
       }
     },
-    "顯示與同步": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "顯示與同步"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Display & Sync"
-          }
-        }
-      }
-    },
-    "非焦點透明度": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "非焦點透明度"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inactive Lyric Opacity"
-          }
-        }
-      }
-    },
-    "延遲微調套用於所有歌曲，正值提前、負值延後。": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "延遲微調套用於所有歌曲，正值提前、負值延後。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Applies to all songs. Positive values show lyrics earlier; negative values delay them."
-          }
-        }
-      }
-    },
     "系統與儲存": {
       "localizations": {
         "zh-Hant": {
@@ -2829,6 +2317,390 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lyrics & Translation"
+          }
+        }
+      }
+    },
+    "不支援": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支援"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported"
+          }
+        }
+      }
+    },
+    "即時動態": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即時動態"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live Activities"
+          }
+        }
+      }
+    },
+    "啟用即時動態": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "啟用即時動態"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Live Activities"
+          }
+        }
+      }
+    },
+    "動態島樣式": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "動態島樣式"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dynamic Island Style"
+          }
+        }
+      }
+    },
+    "副行顯示": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "副行顯示"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary Line"
+          }
+        }
+      }
+    },
+    "暫停時": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫停時"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On Pause"
+          }
+        }
+      }
+    },
+    "繼續播放時": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繼續播放時"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On Resume"
+          }
+        }
+      }
+    },
+    "定位權限": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定位權限"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Location Access"
+          }
+        }
+      }
+    },
+    "使用期間": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用期間"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "While Using"
+          }
+        }
+      }
+    },
+    "永遠允許": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永遠允許"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always"
+          }
+        }
+      }
+    },
+    "未允許": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未允許"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denied"
+          }
+        }
+      }
+    },
+    "尚未要求": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未要求"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Asked"
+          }
+        }
+      }
+    },
+    "封面與歌詞": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "封面與歌詞"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Artwork & Lyrics"
+          }
+        }
+      }
+    },
+    "圖示與歌詞": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圖示與歌詞"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Icon & Lyrics"
+          }
+        }
+      }
+    },
+    "僅歌詞": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅歌詞"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lyrics Only"
+          }
+        }
+      }
+    },
+    "保留 5 分鐘": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留 5 分鐘"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 Minutes"
+          }
+        }
+      }
+    },
+    "持續保留": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "持續保留"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always"
+          }
+        }
+      }
+    },
+    "立即收起": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即收起"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Immediately"
+          }
+        }
+      }
+    },
+    "自動恢復": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動恢復"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        }
+      }
+    },
+    "手動開啟": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動開啟"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual"
+          }
+        }
+      }
+    },
+    "雙語優先": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雙語優先"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilingual First"
+          }
+        }
+      }
+    },
+    "僅雙語翻譯": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅雙語翻譯"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilingual Only"
+          }
+        }
+      }
+    },
+    "僅下一句": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅下一句"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Line Only"
+          }
+        }
+      }
+    },
+    "不顯示": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不顯示"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
           }
         }
       }

@@ -13,7 +13,7 @@ public struct LiveActivitySettingsView: View {
         Form {
             // MARK: - Main Feature Toggle
             Section {
-                Toggle("啟用即時動態與動態島歌詞", isOn: $liveActivityEngine.isEnabled)
+                Toggle("啟用即時動態", isOn: $liveActivityEngine.isEnabled)
                     .onChange(of: liveActivityEngine.isEnabled) { _, newValue in
                         if newValue {
                             liveActivityEngine.startActivity(track: monitor.currentTrack)
@@ -36,40 +36,31 @@ public struct LiveActivitySettingsView: View {
                     NavigationLink {
                         DynamicIslandCompactStyleSettingsView(selectedStyle: $liveActivityEngine.compactStyle)
                     } label: {
-                        HStack {
-                            Text("動態島顯示樣式")
-                            Spacer()
-                            Text(liveActivityEngine.compactStyle.title)
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                        }
+                        LabeledContent("動態島樣式", value: liveActivityEngine.compactStyle.title)
                     }
 
-                    Picker("副行顯示模式", selection: $liveActivityEngine.secondaryMode) {
+                    Picker("副行顯示", selection: $liveActivityEngine.secondaryMode) {
                         ForEach(LiveActivitySecondaryMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
-                    .pickerStyle(.navigationLink)
                 } header: {
                     Text("外觀與顯示")
                 }
 
                 // MARK: - Pause and Resume Policy
                 Section {
-                    Picker("音樂暫停時處理方式", selection: $liveActivityEngine.pausePolicy) {
+                    Picker("暫停時", selection: $liveActivityEngine.pausePolicy) {
                         ForEach(LiveActivityPausePolicy.allCases) { policy in
                             Text(policy.title).tag(policy)
                         }
                     }
-                    .pickerStyle(.navigationLink)
 
-                    Picker("音樂繼續播放時處理方式", selection: $liveActivityEngine.resumePolicy) {
+                    Picker("繼續播放時", selection: $liveActivityEngine.resumePolicy) {
                         ForEach(LiveActivityResumePolicy.allCases) { policy in
                             Text(policy.title).tag(policy)
                         }
                     }
-                    .pickerStyle(.navigationLink)
                 } header: {
                     Text("暫停與繼續行為")
                 } footer: {
@@ -78,9 +69,7 @@ public struct LiveActivitySettingsView: View {
 
                 // MARK: - Background Sync and Location Permissions
                 Section {
-                    HStack {
-                        Text("背景定位保活授權")
-                        Spacer()
+                    LabeledContent("定位權限") {
                         Text(locationStatusDescription(keepAlive.locationAuthorizationStatus))
                             .foregroundColor(isLocationAuthorized ? .primary : .orange)
                     }
@@ -100,7 +89,7 @@ public struct LiveActivitySettingsView: View {
                 }
             }
         }
-        .navigationTitle("即時動態與動態島")
+        .navigationTitle("即時動態")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -112,13 +101,13 @@ public struct LiveActivitySettingsView: View {
     private func locationStatusDescription(_ status: CLAuthorizationStatus) -> String {
         switch status {
         case .authorizedWhenInUse:
-            return String(localized: "僅使用期間允許")
+            return String(localized: "使用期間")
         case .authorizedAlways:
-            return String(localized: "永遠允許 (最佳)")
+            return String(localized: "永遠允許")
         case .denied, .restricted:
-            return String(localized: "從不 (無法背景更新)")
+            return String(localized: "未允許")
         case .notDetermined:
-            return String(localized: "尚未要求授權")
+            return String(localized: "尚未要求")
         @unknown default:
             return String(localized: "未知狀態")
         }
@@ -232,7 +221,7 @@ private struct DynamicIslandCompactStyleSettingsView: View {
                 }
             }
         }
-        .navigationTitle("動態島顯示樣式")
+        .navigationTitle("動態島樣式")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
