@@ -7,14 +7,99 @@ struct SettingsView: View {
     @ObservedObject var liveActivityEngine = LiveActivityLyricsEngine.shared
     @ObservedObject var musicMonitor = AppleMusicMonitor.shared
     @ObservedObject var translationService = LyricsTranslationService.shared
+    @ObservedObject var spotifyService = SpotifyConnectService.shared
 
     @State private var showResetCacheAlert = false
     @State private var cacheClearedToast = false
+    @State private var showSpotifyLoginSheet = false
+    @State private var showLogoutConfirmation = false
     @AppStorage("showBilingualLyrics") private var showTranslation = true
 
     var body: some View {
         NavigationStack {
             Form {
+                // MARK: - Playback Source
+                Section {
+                    Picker("播放來源", selection: $musicMonitor.playbackSource) {
+                        ForEach(PlaybackSource.allCases) { source in
+                            Text(source.localizedTitle).tag(source)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    if musicMonitor.playbackSource == .spotify {
+                        HStack {
+                            Label {
+                                Text("帳號狀態")
+                            } icon: {
+                                Image(systemName: "person.crop.circle")
+                                    .foregroundColor(.pink)
+                            }
+                            Spacer()
+                            HStack(spacing: 5) {
+                                Image(systemName: spotifyService.isLoggedIn ? "checkmark.circle.fill" : "person.crop.circle.badge.xmark")
+                                    .foregroundColor(spotifyService.isLoggedIn ? .green : .secondary)
+                                Text(spotifyService.isLoggedIn ? String(localized: "已登入") : String(localized: "未登入"))
+                                    .fontWeight(.medium)
+                                    .foregroundColor(spotifyService.isLoggedIn ? .green : .secondary)
+                            }
+                            .font(.subheadline)
+                        }
+
+                        HStack {
+                            Label {
+                                Text("播放狀態")
+                            } icon: {
+                                Image(systemName: "music.note")
+                                    .foregroundColor(.pink)
+                            }
+                            Spacer()
+                            Text(spotifyService.playerStatusText)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.trailing)
+                                .lineLimit(2)
+                        }
+
+                        if spotifyService.isLoggedIn {
+                            if !spotifyService.hasCompleteCredentials || spotifyService.connectionState == .tokenExpired {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    showSpotifyLoginSheet = true
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                        Text("重新取得連線授權")
+                                    }
+                                    .foregroundColor(.orange)
+                                }
+                            }
+
+                            Button(role: .destructive) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                showLogoutConfirmation = true
+                            } label: {
+                                HStack {
+                                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                                    Text("登出 Spotify 帳號")
+                                }
+                            }
+                        } else {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                showSpotifyLoginSheet = true
+                            } label: {
+                                HStack {
+                                    Image(systemName: "arrow.right.circle.fill")
+                                    Text("登入 Spotify 帳號")
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("音樂播放來源")
+                }
+
                 // MARK: - Overlay & Live Display
                 Section {
                     Toggle("子母畫面 (PiP)", isOn: Binding(
@@ -118,6 +203,21 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("設定")
+            .sheet(isPresented: $showSpotifyLoginSheet) {
+                SpotifyWebLoginSheet()
+            }
+            .confirmationDialog(
+                "確定要登出 Spotify 帳號嗎？",
+                isPresented: $showLogoutConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("登出", role: .destructive) {
+                    spotifyService.logout()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("登出後將清除 Spotify 登入憑證與網頁 Cookie。")
+            }
             .alert("確定清除所有歌詞快取？", isPresented: $showResetCacheAlert) {
                 Button("取消", role: .cancel) {}
                 Button("確定", role: .destructive) {
@@ -170,6 +270,8 @@ private struct SystemDiagnosticsView: View {
     @ObservedObject private var envDetector = RuntimeEnvironmentDetector.shared
     @ObservedObject private var pipEngine = PiPLyricsEngine.shared
     @ObservedObject private var keepAlive = BackgroundKeepAliveManager.shared
+    @ObservedObject private var musicMonitor = AppleMusicMonitor.shared
+    @ObservedObject private var spotifyService = SpotifyConnectService.shared
 
     var body: some View {
         Form {
@@ -249,6 +351,37 @@ private struct SystemDiagnosticsView: View {
                     }
                     .font(.subheadline)
                 }
+
+                if musicMonitor.playbackSource == .spotify {
+                    HStack {
+                        Label {
+                            Text("Spotify Connect")
+                        } icon: {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .foregroundColor(.pink)
+                        }
+                        Spacer()
+                        Text(spotifyConnectStatusText)
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundColor(spotifyConnectStatusColor)
+                    }
+
+                    if let lastPush = spotifyService.lastPushDate {
+                        HStack {
+                            Label {
+                                Text("最後推送時間")
+                            } icon: {
+                                Image(systemName: "clock")
+                                    .foregroundColor(.pink)
+                            }
+                            Spacer()
+                            Text(lastPush, style: .time)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
             } footer: {
                 if envDetector.isLiveContainer {
                     Text("若處於 LiveContainer 環境中，iOS 系統可能限制 WidgetKit / ActivityKit 擴展程序的註冊。")
@@ -269,5 +402,33 @@ private struct SystemDiagnosticsView: View {
             return String(localized: "缺少 Extension")
         }
         return String(localized: "不支援")
+    }
+
+    private var spotifyConnectStatusText: String {
+        switch spotifyService.connectionState {
+        case .connected:
+            return String(localized: "已連線")
+        case .connecting, .bootstrapping:
+            return String(localized: "連線中")
+        case .tokenExpired:
+            return String(localized: "授權過期")
+        case .disconnected:
+            return String(localized: "未連線")
+        case .error(let msg):
+            return msg
+        }
+    }
+
+    private var spotifyConnectStatusColor: Color {
+        switch spotifyService.connectionState {
+        case .connected:
+            return .green
+        case .connecting, .bootstrapping:
+            return .orange
+        case .tokenExpired, .error:
+            return .red
+        case .disconnected:
+            return .secondary
+        }
     }
 }
