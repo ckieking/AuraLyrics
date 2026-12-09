@@ -12,7 +12,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     public static let shared = SpotifyConnectService()
 
     public static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
-    private static let bootstrapMessageHandlerName = "spotifyBootstrapHandler"
+    nonisolated private static let bootstrapMessageHandlerName = "spotifyBootstrapHandler"
 
     // MARK: - Published State
     @Published public private(set) var isLoggedIn: Bool = false
@@ -25,6 +25,9 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     public var isInteractiveLoginPresented: Bool = false {
         didSet {
             if isInteractiveLoginPresented {
+                connectTask?.cancel()
+                connectTask = nil
+                connectTaskID = nil
                 refreshTask?.cancel()
                 refreshTask = nil
                 refreshTaskID = nil
@@ -75,6 +78,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     private var bootstrapContinuation: CheckedContinuation<SpotifyBootstrapCredentials, Error>?
     private var refreshTimeoutItem: DispatchWorkItem?
     private var cookieDebounceTask: Task<Void, Never>?
+    private var startCookieCheckTask: Task<Void, Never>?
     private var logoutCleanupTask: Task<Void, Never>?
     private var inFlightArtworkURLs: Set<String> = []
 
@@ -126,9 +130,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 self.transientBootstrapRetryCount = 0
                 guard self.isServiceActive, self.isLoggedIn, !self.isLogoutCleanupPending else { return }
                 if let task = self.webSocketTask, self.connectionState == .connected {
-                    Task { [weak self] in
-                        _ = await self?.sendPingOrDisconnect(on: task)
-                    }
+                    _ = await self.sendPingOrDisconnect(on: task)
                 } else {
                     if self.webSocketTask != nil {
                         self.disconnectDealer(resetState: false)
@@ -156,23 +158,34 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         authRetryCount = 0
         reconnectAttempt = 0
         transientBootstrapRetryCount = 0
+        startCookieCheckTask?.cancel()
+        startCookieCheckTask = nil
         guard !isLogoutCleanupPending else { return }
         if isLoggedIn {
             connectDealerIfPossible()
         } else {
-            Task { @MainActor [weak self] in
-                guard let self = self, !self.isLogoutCleanupPending else { return }
-                if await self.checkHasSPDC() {
-                    guard self.isServiceActive, !self.isLogoutCleanupPending else { return }
-                    self.isLoggedIn = true
-                    self.connectDealerIfPossible()
+            let expectedCleanupGen = logoutCleanupGeneration
+            startCookieCheckTask = Task { @MainActor [weak self] in
+                guard let self = self, !Task.isCancelled, !self.isLogoutCleanupPending else { return }
+                defer { self.startCookieCheckTask = nil }
+                let hasSPDC = await self.checkHasSPDC()
+                guard !Task.isCancelled,
+                      hasSPDC,
+                      self.isServiceActive,
+                      !self.isLogoutCleanupPending,
+                      self.logoutCleanupGeneration == expectedCleanupGen else {
+                    return
                 }
+                self.isLoggedIn = true
+                self.connectDealerIfPossible()
             }
         }
     }
 
     public func stop() {
         isServiceActive = false
+        startCookieCheckTask?.cancel()
+        startCookieCheckTask = nil
         connectTask?.cancel()
         connectTask = nil
         connectTaskID = nil
@@ -210,9 +223,11 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             self.latestAppliedCaptureSequence = seq
 
             var updated = self.credentials ?? SpotifyBootstrapCredentials(accessToken: "")
+            var capturedNewAccessToken = false
 
             if !payload.accessToken.isEmpty {
                 let isNewToken = (updated.accessToken != payload.accessToken)
+                if isNewToken { capturedNewAccessToken = true }
                 updated.accessToken = payload.accessToken
                 if payload.accessTokenExpirationMs > 0 {
                     updated.accessTokenExpirationMs = payload.accessTokenExpirationMs
@@ -245,15 +260,24 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 updated.appVersion = payload.appVersion
             }
 
-            self.credentials = updated
-            KeychainTokenStore.save(updated)
+            if self.credentials != updated {
+                self.credentials = updated
+                KeychainTokenStore.save(updated)
+            }
 
-            if !updated.accessToken.isEmpty {
+            if capturedNewAccessToken && self.webSocketTask != nil {
+                self.disconnectDealer(resetState: false)
+            }
+
+            if !updated.accessToken.isEmpty && !self.isLoggedIn {
                 self.isLoggedIn = true
             }
-            self.hasCompleteCredentials = updated.isReadyForConnect
+            let ready = updated.isReadyForConnect
+            if self.hasCompleteCredentials != ready {
+                self.hasCompleteCredentials = ready
+            }
 
-            guard self.hasCompleteCredentials else { return }
+            guard ready else { return }
 
             if self.isInteractiveLoginPresented {
                 self.authRetryCount = 0
@@ -639,11 +663,12 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             }
 
             if http.statusCode == 401 || http.statusCode == 403 {
-                guard !isInteractiveLoginPresented,
-                      self.credentials?.accessToken == creds.accessToken else {
-                    return
+                disconnectDealer(resetState: false)
+                if !isInteractiveLoginPresented && self.credentials?.accessToken == creds.accessToken {
+                    invalidateAccessTokenAndRefresh()
+                } else if isServiceActive && !isInteractiveLoginPresented && (self.credentials?.isReadyForConnect == true) {
+                    connectDealerIfPossible()
                 }
-                invalidateAccessTokenAndRefresh()
                 return
             }
 
@@ -776,11 +801,16 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
     // MARK: - Silent Background Credential Refresh
     public func checkHasSPDC() async -> Bool {
-        await withCheckedContinuation { continuation in
+        let now = Date()
+        return await withCheckedContinuation { continuation in
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
                 let hasSPDC = cookies.contains { cookie in
                     let cleanDomain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-                    return cookie.name == "sp_dc" && SpotifyBootstrapCredentials.isAllowedSpotifyDomain(cleanDomain)
+                    let isNotExpired = cookie.expiresDate.map { $0 > now } ?? true
+                    return cookie.name == "sp_dc"
+                        && !cookie.value.isEmpty
+                        && isNotExpired
+                        && SpotifyBootstrapCredentials.isAllowedSpotifyDomain(cleanDomain)
                 }
                 continuation.resume(returning: hasSPDC)
             }
@@ -881,6 +911,8 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
     // MARK: - Logout & Cleanup
     public func logout() {
+        startCookieCheckTask?.cancel()
+        startCookieCheckTask = nil
         connectTask?.cancel()
         connectTask = nil
         connectTaskID = nil
@@ -1320,9 +1352,14 @@ extension SpotifyConnectService: WKHTTPCookieStoreObserver {
     }
 
     private func handleCookiesDidChange() async {
-        guard !isLogoutCleanupPending else { return }
+        guard !Task.isCancelled, !isLogoutCleanupPending else { return }
+        let expectedCleanupGen = logoutCleanupGeneration
         let hasSPDC = await checkHasSPDC()
-        guard !isLogoutCleanupPending else { return }
+        guard !Task.isCancelled,
+              !isLogoutCleanupPending,
+              logoutCleanupGeneration == expectedCleanupGen else {
+            return
+        }
         if hasSPDC {
             if !isLoggedIn {
                 isLoggedIn = true
