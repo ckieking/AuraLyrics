@@ -30,6 +30,7 @@ public final class AppleMusicMonitor: ObservableObject {
     /// Active music playback source (Apple Music / Spotify).
     @Published public var playbackSource: PlaybackSource {
         didSet {
+            guard playbackSource != oldValue else { return }
             let isApple = (playbackSource == .appleMusic)
             sourceLock.withLock { $0 = isApple }
             UserDefaults.standard.set(playbackSource.rawValue, forKey: "playbackSource")
@@ -451,8 +452,8 @@ public final class AppleMusicMonitor: ObservableObject {
     }
 
     private func tickWithSnapshot(_ snapshot: MusicPlayerSnapshot) {
-        // Discard snapshots captured before monitoring stopped or before a newer MainActor state mutation (seek, track change, play/pause).
-        guard timerSource != nil, snapshot.capturedAt >= lastStateMutationTime else { return }
+        // Discard snapshots when Spotify is active or captured before a newer MainActor state mutation.
+        guard playbackSource == .appleMusic, timerSource != nil, snapshot.capturedAt >= lastStateMutationTime else { return }
         let now = CACurrentMediaTime()
         lastTickTimestamp = now
 
@@ -791,7 +792,7 @@ public final class AppleMusicMonitor: ObservableObject {
 
         let newTrack = snapshot.track
         let isNewSong = (newTrack.title != currentTrack.title || newTrack.artist != currentTrack.artist)
-        let reportedSec = Double(snapshot.progressMs) / 1000.0
+        let reportedSec = max(0.0, Double(snapshot.progressMs) / 1000.0)
         let now = snapshot.capturedAt
 
         if isNewSong {
@@ -804,6 +805,7 @@ public final class AppleMusicMonitor: ObservableObject {
             activeInterlude = nil
             isInterludeRowVisible = false
             playbackProgress = 0.0
+            let wasPlaying = isPlaying
             isPlaying = snapshot.isPlaying
             currentPlaybackTimeSec = reportedSec
             anchorPlaybackTimeSec = reportedSec
@@ -811,21 +813,29 @@ public final class AppleMusicMonitor: ObservableObject {
             lastPlaybackTimeSec = reportedSec
             updatePlaybackProgress()
             syncExternalEngines()
+            if wasPlaying != snapshot.isPlaying {
+                if snapshot.isPlaying {
+                    LiveActivityLyricsEngine.shared.handlePlaybackResumed(track: currentTrack)
+                } else {
+                    LiveActivityLyricsEngine.shared.handlePlaybackPaused()
+                }
+            }
 
             isLoadingLyrics = true
             lyricsFetchTask = Task { [weak self] in
                 guard let self = self else { return }
-                defer { self.isLoadingLyrics = false }
                 let fetched = await LyricsProviderService.shared.fetchLyrics(track: newTrack)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.playbackSource == source else { return }
                 if let fetched = fetched {
                     self.currentLyrics = fetched
                 } else {
                     self.currentLyrics = .empty
                 }
+                self.isLoadingLyrics = false
                 self.refreshCurrentLineIndex(forceSync: true)
             }
         } else {
+            var didUpdateMetadata = false
             if (currentTrack.artworkData == nil && newTrack.artworkData != nil)
                 || (currentTrack.duration <= 0 && newTrack.duration > 0) {
                 currentTrack = TrackInfo(
@@ -836,34 +846,33 @@ public final class AppleMusicMonitor: ObservableObject {
                     artworkData: currentTrack.artworkData ?? newTrack.artworkData,
                     genre: currentTrack.genre
                 )
+                didUpdateMetadata = true
             }
 
             let wasPlaying = isPlaying
             isPlaying = snapshot.isPlaying
 
+            let shouldResyncAnchor: Bool
             if snapshot.isPlaying {
                 let predictedSec = anchorPlaybackTimeSec + max(0, now - anchorMediaTime)
                 let drift = abs(reportedSec - predictedSec)
-                if drift > 0.8 || !wasPlaying || anchorMediaTime == 0 {
-                    cancelBoundaryTransition()
-                    anchorPlaybackTimeSec = reportedSec
-                    anchorMediaTime = now
-                    currentPlaybackTimeSec = reportedSec
-                    lastPlaybackTimeSec = reportedSec
-                    updatePlaybackProgress()
-                    refreshCurrentLineIndex(forceSync: true)
-                }
+                shouldResyncAnchor = (drift > 0.8 || !wasPlaying || anchorMediaTime == 0)
             } else {
                 let delta = abs(reportedSec - currentPlaybackTimeSec)
-                if delta > 0.5 || wasPlaying {
-                    cancelBoundaryTransition()
-                    anchorPlaybackTimeSec = reportedSec
-                    anchorMediaTime = now
-                    currentPlaybackTimeSec = reportedSec
-                    lastPlaybackTimeSec = reportedSec
-                    updatePlaybackProgress()
-                    refreshCurrentLineIndex(forceSync: true)
-                }
+                shouldResyncAnchor = (delta > 0.5 || wasPlaying)
+            }
+
+            if shouldResyncAnchor {
+                cancelBoundaryTransition()
+                anchorPlaybackTimeSec = reportedSec
+                anchorMediaTime = now
+                currentPlaybackTimeSec = reportedSec
+                lastPlaybackTimeSec = reportedSec
+                updatePlaybackProgress()
+                refreshCurrentLineIndex(forceSync: true)
+            } else if didUpdateMetadata {
+                updatePlaybackProgress()
+                syncExternalEngines()
             }
 
             if wasPlaying != snapshot.isPlaying {
