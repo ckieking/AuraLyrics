@@ -130,6 +130,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 self.transientBootstrapRetryCount = 0
                 guard self.isServiceActive, self.isLoggedIn, !self.isLogoutCleanupPending else { return }
                 if let task = self.webSocketTask, self.connectionState == .connected {
+                    self.lastPongOrMessageAt = Date()
                     _ = await self.sendPingOrDisconnect(on: task)
                 } else {
                     if self.webSocketTask != nil {
@@ -779,7 +780,22 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                        self.isLoggedIn,
                        self.isServiceActive {
                         self.artworkCache.setObject(bytes as NSData, forKey: cacheKey, cost: bytes.count)
-                        self.onArtworkDownloaded?(title, artist, bytes)
+                        if let current = self.latestSnapshot, current.artworkURL == artworkURL {
+                            var updatedTrack = current.track
+                            updatedTrack.artworkData = bytes
+                            self.latestSnapshot = SpotifyTrackSnapshot(
+                                track: updatedTrack,
+                                trackURI: current.trackURI,
+                                artworkURL: current.artworkURL,
+                                isPlaying: current.isPlaying,
+                                progressMs: current.progressMs,
+                                capturedAt: current.capturedAt,
+                                isAdvertisement: current.isAdvertisement
+                            )
+                            self.onArtworkDownloaded?(current.track.title, current.track.artist, bytes)
+                        } else {
+                            self.onArtworkDownloaded?(title, artist, bytes)
+                        }
                     }
                 }
             }
@@ -1367,7 +1383,7 @@ extension SpotifyConnectService: WKHTTPCookieStoreObserver {
                     connectDealerIfPossible()
                 }
             }
-        } else if isLoggedIn && !isInteractiveLoginPresented && (credentials?.isAccessTokenExpiring(marginSeconds: 0) ?? true) {
+        } else if isLoggedIn && !isInteractiveLoginPresented && ((credentials?.accessToken.isEmpty ?? true) || (credentials?.isAccessTokenExpiring(marginSeconds: 0) ?? true)) {
             logout()
         }
     }
