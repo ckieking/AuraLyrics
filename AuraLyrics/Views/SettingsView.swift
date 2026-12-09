@@ -53,6 +53,7 @@ struct SettingsView: View {
                                 Image(systemName: "music.note")
                                     .foregroundColor(.pink)
                             }
+                            .layoutPriority(1)
                             Spacer()
                             Text(spotifyService.playerStatusText)
                                 .font(.caption)
@@ -62,7 +63,7 @@ struct SettingsView: View {
                         }
 
                         if spotifyService.isLoggedIn {
-                            if !spotifyService.hasCompleteCredentials || spotifyService.connectionState == .tokenExpired {
+                            if !spotifyService.hasCompleteCredentials || spotifyService.connectionState == .tokenExpired || isConnectionErrorState {
                                 Button {
                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                     showSpotifyLoginSheet = true
@@ -246,6 +247,13 @@ struct SettingsView: View {
         }
     }
 
+    private var isConnectionErrorState: Bool {
+        if case .error = spotifyService.connectionState {
+            return true
+        }
+        return false
+    }
+
     private func clearAllCache() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         LyricsProviderService.shared.clearAllCache()
@@ -360,11 +368,14 @@ private struct SystemDiagnosticsView: View {
                             Image(systemName: "dot.radiowaves.left.and.right")
                                 .foregroundColor(.pink)
                         }
+                        .layoutPriority(1)
                         Spacer()
                         Text(spotifyConnectStatusText)
                             .font(.subheadline)
                             .fontWeight(.medium)
                             .foregroundColor(spotifyConnectStatusColor)
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(2)
                     }
 
                     if let lastPush = spotifyService.lastPushDate {
