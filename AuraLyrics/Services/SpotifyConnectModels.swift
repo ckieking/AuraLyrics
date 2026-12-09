@@ -432,6 +432,7 @@ public enum SpotifyClusterParser {
             stream.src_size = deflateCount
 
             while true {
+                let prevSrcSize = stream.src_size
                 stream.dst_ptr = dstBuffer
                 stream.dst_size = chunkSize
                 let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
@@ -448,7 +449,7 @@ public enum SpotifyClusterParser {
                 if status == COMPRESSION_STATUS_ERROR {
                     return false
                 }
-                if produced == 0 && stream.src_size == 0 {
+                if produced == 0 && stream.src_size == prevSrcSize {
                     return false
                 }
             }
