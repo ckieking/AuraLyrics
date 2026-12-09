@@ -86,7 +86,7 @@ public struct SpotifyBootstrapCredentials: Codable, Equatable, Sendable {
     public static func isAllowedDealerHost(_ host: String) -> Bool {
         let lower = host.lowercased()
         return lower == "dealer.spotify.com"
-            || lower.range(of: #"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(-|\.)dealer\.spotify\.com$"#, options: .regularExpression) != nil
+            || lower.range(of: #"\A[a-z0-9]([a-z0-9-]*[a-z0-9])?(-|\.)dealer\.spotify\.com\z"#, options: .regularExpression) != nil
     }
 
     /// Validates whether a hostname is a legitimate Spotify spclient host.
@@ -94,7 +94,7 @@ public struct SpotifyBootstrapCredentials: Codable, Equatable, Sendable {
         let lower = host.lowercased()
         return lower == "spclient.spotify.com"
             || lower == "spclient.wg.spotify.com"
-            || lower.range(of: #"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(-|\.)spclient\.spotify\.com$"#, options: .regularExpression) != nil
+            || lower.range(of: #"\A[a-z0-9]([a-z0-9-]*[a-z0-9])?(-|\.)spclient\.spotify\.com\z"#, options: .regularExpression) != nil
     }
 
     /// Derives the spclient host from the regional dealer host when spclientHost was not directly observed.
@@ -348,15 +348,18 @@ public enum SpotifyClusterParser {
         ]
         for key in candidateKeys {
             guard let raw = metadata[key] as? String, !raw.isEmpty else { continue }
-            if raw.hasPrefix("https://") {
+            if raw.hasPrefix("https://"), let parsed = URL(string: raw), parsed.host != nil {
                 return raw
             }
             if raw.hasPrefix("http://") {
-                return "https://" + String(raw.dropFirst("http://".count))
+                let upgraded = "https://" + String(raw.dropFirst("http://".count))
+                if let parsed = URL(string: upgraded), parsed.host != nil {
+                    return upgraded
+                }
             }
             if raw.hasPrefix("spotify:image:") {
                 let hash = String(raw.dropFirst("spotify:image:".count))
-                if !hash.isEmpty {
+                if !hash.isEmpty, hash.range(of: #"\A[A-Za-z0-9_-]+\z"#, options: .regularExpression) != nil {
                     return "https://i.scdn.co/image/\(hash)"
                 }
             }
