@@ -12,6 +12,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     public static let shared = SpotifyConnectService()
 
     public static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
+    private static let bootstrapMessageHandlerName = "spotifyBootstrapHandler"
 
     // MARK: - Published State
     @Published public private(set) var isLoggedIn: Bool = false
@@ -52,6 +53,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     private var urlSession: URLSession?
     private var webSocketTask: URLSessionWebSocketTask?
     private var connectTask: Task<Void, Never>?
+    private var connectTaskID: UUID?
     private var receiveTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
@@ -87,11 +89,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
     private override init() {
         super.init()
+        self.isInBackground = (UIApplication.shared.applicationState == .background)
         if let stored = KeychainTokenStore.load() {
             self.credentials = stored
-            self.hasCompleteCredentials = stored.isCompleteForConnect
-                && !stored.isAccessTokenExpiring(marginSeconds: 120)
-                && !stored.isClientTokenExpiring(marginSeconds: 300)
+            self.hasCompleteCredentials = stored.isReadyForConnect
             self.isLoggedIn = !stored.accessToken.isEmpty
         }
         WKWebsiteDataStore.default().httpCookieStore.add(self)
@@ -174,6 +175,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         isServiceActive = false
         connectTask?.cancel()
         connectTask = nil
+        connectTaskID = nil
         refreshTask?.cancel()
         refreshTask = nil
         refreshTaskID = nil
@@ -249,14 +251,13 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             if !updated.accessToken.isEmpty {
                 self.isLoggedIn = true
             }
-            self.hasCompleteCredentials = updated.isCompleteForConnect
-                && !updated.isAccessTokenExpiring(marginSeconds: 120)
-                && !updated.isClientTokenExpiring(marginSeconds: 300)
+            self.hasCompleteCredentials = updated.isReadyForConnect
 
             guard self.hasCompleteCredentials else { return }
 
             if self.isInteractiveLoginPresented {
                 self.authRetryCount = 0
+                self.transientBootstrapRetryCount = 0
             }
             self.refreshTimeoutItem?.cancel()
             self.refreshTimeoutItem = nil
@@ -267,7 +268,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 cont.resume(returning: updated)
             }
 
-            if self.isServiceActive && self.webSocketTask == nil && self.connectTask == nil {
+            if self.isServiceActive && !self.isInteractiveLoginPresented && self.webSocketTask == nil && self.connectTask == nil {
                 self.connectDealerIfPossible()
             }
         }
@@ -290,26 +291,46 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             return
         }
 
+        let taskID = UUID()
+        connectTaskID = taskID
         connectTask = Task { @MainActor [weak self] in
             guard let self = self else { return }
-            defer { self.connectTask = nil }
+            defer {
+                if self.connectTaskID == taskID {
+                    self.connectTask = nil
+                    self.connectTaskID = nil
+                }
+            }
             do {
                 let creds = try await self.ensureValidCredentials()
-                guard !Task.isCancelled, self.isServiceActive else { return }
+                guard !Task.isCancelled, self.isServiceActive, self.connectTaskID == taskID else { return }
                 self.openDealerWebSocket(with: creds)
             } catch is CancellationError {
                 return
             } catch SpotifyConnectError.notAuthenticated {
+                guard !Task.isCancelled, self.isServiceActive, self.connectTaskID == taskID else { return }
                 self.connectionState = .disconnected
                 self.playerStatusText = String(localized: "未登入")
             } catch SpotifyConnectError.interactiveLoginInProgress {
                 return
             } catch SpotifyConnectError.bootstrapTimeout, is URLError {
+                guard !Task.isCancelled, self.isServiceActive, self.connectTaskID == taskID else { return }
                 self.scheduleTransientReconnect(reason: String(localized: "憑證同步逾時，正在重試..."))
             } catch {
+                guard !Task.isCancelled, self.isServiceActive, self.connectTaskID == taskID else { return }
                 self.connectionState = .tokenExpired
                 self.playerStatusText = String(localized: "授權已過期，請回到 App 重新同步")
             }
+        }
+    }
+
+    private func scheduleReconnect(after delay: TimeInterval) {
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self = self, self.isServiceActive else { return }
+            self.reconnectTask = nil
+            self.connectDealerIfPossible()
         }
     }
 
@@ -325,19 +346,11 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         let delay = delays[min(transientBootstrapRetryCount - 1, delays.count - 1)]
         connectionState = .connecting
         playerStatusText = reason
-        reconnectTask?.cancel()
-        reconnectTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self = self, self.isServiceActive else { return }
-            self.connectDealerIfPossible()
-        }
+        scheduleReconnect(after: delay)
     }
 
     private func ensureValidCredentials() async throws -> SpotifyBootstrapCredentials {
-        if let creds = credentials,
-           creds.isCompleteForConnect,
-           !creds.isAccessTokenExpiring(marginSeconds: 120),
-           !creds.isClientTokenExpiring(marginSeconds: 300) {
+        if let creds = credentials, creds.isReadyForConnect {
             return creds
         }
 
@@ -521,11 +534,14 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         }
     }
 
-    private func handleDealerDisconnected(error: Error) {
+    private func handleDealerDisconnected(error: Error, statusReason: String? = nil) {
         let receivedAnyMessage = hasReceivedMessageOnCurrentSocket
         disconnectDealer(resetState: false)
         guard isServiceActive, isLoggedIn else {
             connectionState = .disconnected
+            if let statusReason = statusReason {
+                playerStatusText = statusReason
+            }
             return
         }
 
@@ -552,13 +568,13 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         let delays: [TimeInterval] = [2.0, 5.0, 10.0, 30.0]
         let delay = delays[min(reconnectAttempt - 1, delays.count - 1)]
         connectionState = .connecting
-        playerStatusText = String(localized: "連線中斷，\(Int(delay)) 秒後重新連線...")
-
-        reconnectTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self = self, self.isServiceActive else { return }
-            self.connectDealerIfPossible()
+        if let statusReason = statusReason {
+            playerStatusText = String(localized: "\(statusReason)，\(Int(delay)) 秒後重新連線...")
+        } else {
+            playerStatusText = String(localized: "連線中斷，\(Int(delay)) 秒後重新連線...")
         }
+
+        scheduleReconnect(after: delay)
     }
 
     // MARK: - Passive Connect-State Registration (Zero REST Polling)
@@ -647,16 +663,20 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                     playerStatusText = String(localized: "已連線（等待 Spotify 播放）")
                 }
             } else {
-                playerStatusText = String(localized: "註冊觀察者失敗 (HTTP \(http.statusCode))")
-                handleDealerDisconnected(error: URLError(.badServerResponse))
+                handleDealerDisconnected(
+                    error: URLError(.badServerResponse),
+                    statusReason: String(localized: "註冊觀察者失敗 (HTTP \(http.statusCode))")
+                )
             }
         } catch {
             if error is CancellationError || (error as? URLError)?.code == .cancelled {
                 return
             }
             guard isServiceActive, activeConnectionId == connectionId else { return }
-            playerStatusText = String(localized: "連線異常：\(error.localizedDescription)")
-            handleDealerDisconnected(error: error)
+            handleDealerDisconnected(
+                error: error,
+                statusReason: String(localized: "連線異常：\(error.localizedDescription)")
+            )
         }
     }
 
@@ -688,11 +708,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
         let delay = TimeInterval(authRetryCount * 2)
         connectionState = .bootstrapping
-        reconnectTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self = self, self.isServiceActive else { return }
-            self.connectDealerIfPossible()
-        }
+        scheduleReconnect(after: delay)
     }
 
     private func applyClusterResult(_ result: SpotifyClusterParseResult) {
@@ -858,7 +874,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         refreshTimeoutItem = nil
         backgroundWebView?.stopLoading()
         backgroundWebView?.navigationDelegate = nil
-        backgroundWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "spotifyBootstrapHandler")
+        backgroundWebView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.bootstrapMessageHandlerName)
         backgroundWebView?.removeFromSuperview()
         backgroundWebView = nil
     }
@@ -867,7 +883,9 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     public func logout() {
         connectTask?.cancel()
         connectTask = nil
+        connectTaskID = nil
         reconnectAttempt = 0
+        transientBootstrapRetryCount = 0
         authRetryCount = 0
         hasReceivedMessageOnCurrentSocket = false
         inFlightArtworkURLs.removeAll()
@@ -1231,7 +1249,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
         let contentController = WKUserContentController()
         contentController.addUserScript(userScript)
-        contentController.add(WeakScriptMessageHandler(delegate: scriptHandler), name: "spotifyBootstrapHandler")
+        contentController.add(WeakScriptMessageHandler(delegate: scriptHandler), name: bootstrapMessageHandlerName)
         config.userContentController = contentController
         return config
     }
@@ -1275,7 +1293,7 @@ extension SpotifyConnectService: WKScriptMessageHandler {
         guard SpotifyBootstrapCredentials.isAllowedSpotifyDomain(originHost) else {
             return
         }
-        guard message.name == "spotifyBootstrapHandler",
+        guard message.name == Self.bootstrapMessageHandlerName,
               let body = message.body as? [String: Any] else {
             return
         }
@@ -1554,7 +1572,7 @@ public struct SpotifyWebViewRepresentable: UIViewRepresentable {
         coordinator.progressObservation = nil
         coordinator.loadingObservation?.invalidate()
         coordinator.loadingObservation = nil
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "spotifyBootstrapHandler")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: SpotifyConnectService.bootstrapMessageHandlerName)
     }
 }
 

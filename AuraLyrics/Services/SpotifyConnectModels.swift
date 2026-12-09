@@ -61,6 +61,13 @@ public struct SpotifyBootstrapCredentials: Codable, Equatable, Sendable {
         !accessToken.isEmpty && !clientToken.isEmpty && !dealerHost.isEmpty
     }
 
+    /// Indicates whether credentials are complete and neither access token nor client token is near expiration.
+    public var isReadyForConnect: Bool {
+        isCompleteForConnect
+            && !isAccessTokenExpiring(marginSeconds: 120)
+            && !isClientTokenExpiring(marginSeconds: 300)
+    }
+
     /// Returns true if the access token is expired or within the given safety margin (in seconds).
     public func isAccessTokenExpiring(marginSeconds: TimeInterval = 120, now: Date = Date()) -> Bool {
         guard accessTokenExpirationMs > 0 else { return false }
