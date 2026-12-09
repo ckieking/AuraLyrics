@@ -12,7 +12,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     public static let shared = SpotifyConnectService()
 
     public static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
-    nonisolated private static let bootstrapMessageHandlerName = "spotifyBootstrapHandler"
+    nonisolated static let bootstrapMessageHandlerName = "spotifyBootstrapHandler"
 
     // MARK: - Published State
     @Published public private(set) var isLoggedIn: Bool = false
@@ -1332,7 +1332,7 @@ private struct BootstrapPayloadTransfer: Sendable {
 
 // MARK: - WKScriptMessageHandler
 extension SpotifyConnectService: WKScriptMessageHandler {
-    nonisolated public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,
               message.frameInfo.securityOrigin.`protocol`.lowercased() == "https" else {
             return
@@ -1347,9 +1347,7 @@ extension SpotifyConnectService: WKScriptMessageHandler {
         }
 
         let transfer = BootstrapPayloadTransfer(from: body)
-        Task { @MainActor in
-            self.handleCapturedBootstrapPayload(transfer)
-        }
+        self.handleCapturedBootstrapPayload(transfer)
     }
 }
 
