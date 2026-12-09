@@ -2,6 +2,7 @@ import Foundation
 import MediaPlayer
 import Combine
 import UIKit
+import os
 
 /// System music player monitor and timeline coordinator for Apple Music.
 @MainActor
@@ -26,7 +27,19 @@ public final class AppleMusicMonitor: ObservableObject {
         }
     }
 
+    /// Active music playback source (Apple Music / Spotify).
+    @Published public var playbackSource: PlaybackSource {
+        didSet {
+            guard playbackSource != oldValue else { return }
+            let isApple = (playbackSource == .appleMusic)
+            sourceLock.withLock { $0 = isApple }
+            UserDefaults.standard.set(playbackSource.rawValue, forKey: "playbackSource")
+            handlePlaybackSourceChanged()
+        }
+    }
+
     private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
+    nonisolated private let sourceLock = OSAllocatedUnfairLock<Bool>(initialState: true)
     private let timerQueue = DispatchQueue(label: "com.auralyrics.monitor.timerQueue", qos: .userInitiated)
     private var timerSource: DispatchSourceTimer?
     private var boundaryTransitionTask: Task<Void, Never>?
@@ -48,12 +61,34 @@ public final class AppleMusicMonitor: ObservableObject {
 
     private init() {
         self.globalOffsetMs = UserDefaults.standard.integer(forKey: "globalLyricsOffsetMs")
+        let rawSaved = UserDefaults.standard.string(forKey: "playbackSource") ?? PlaybackSource.appleMusic.rawValue
+        let initialSource: PlaybackSource
+        if rawSaved == "spotifyWebAPI" || rawSaved == "spotifyAppRemote" {
+            initialSource = .spotify
+            UserDefaults.standard.set(PlaybackSource.spotify.rawValue, forKey: "playbackSource")
+        } else {
+            initialSource = PlaybackSource(rawValue: rawSaved) ?? .appleMusic
+        }
+        self.playbackSource = initialSource
+        self.sourceLock.withLock { $0 = (initialSource == .appleMusic) }
+        setupSpotifyCallbacks()
         setupNotifications()
+    }
+
+    private func setupSpotifyCallbacks() {
+        SpotifyConnectService.shared.onSnapshotReceived = { [weak self] snapshot in
+            self?.applySpotifySnapshot(snapshot, from: .spotify)
+        }
+        SpotifyConnectService.shared.onArtworkDownloaded = { [weak self] title, artist, data in
+            self?.updateArtworkIfCurrent(trackTitle: title, artist: artist, artworkData: data)
+        }
     }
 
     // MARK: - System Notifications and Lifecycle Setup
     private func setupNotifications() {
-        musicPlayer.beginGeneratingPlaybackNotifications()
+        if playbackSource == .appleMusic {
+            musicPlayer.beginGeneratingPlaybackNotifications()
+        }
 
         NotificationCenter.default.addObserver(
             forName: .MPMusicPlayerControllerNowPlayingItemDidChange,
@@ -103,9 +138,11 @@ public final class AppleMusicMonitor: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.isInBackground = false
-                self.musicPlayer.beginGeneratingPlaybackNotifications()
-                self.handleTrackChanged(force: false)
-                self.handlePlaybackStateChanged()
+                if self.playbackSource == .appleMusic {
+                    self.musicPlayer.beginGeneratingPlaybackNotifications()
+                    self.handleTrackChanged(force: false)
+                    self.handlePlaybackStateChanged()
+                }
             }
         }
 
@@ -117,16 +154,55 @@ public final class AppleMusicMonitor: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.isInBackground = false
-                self.handleTrackChanged()
-                self.handlePlaybackStateChanged()
+                if self.playbackSource == .appleMusic {
+                    self.handleTrackChanged()
+                    self.handlePlaybackStateChanged()
+                }
             }
         }
     }
 
+    // MARK: - Playback Source Management
+    private func handlePlaybackSourceChanged() {
+        switch playbackSource {
+        case .appleMusic:
+            SpotifyConnectService.shared.stop()
+            resetTrackState()
+            musicPlayer.beginGeneratingPlaybackNotifications()
+            handleTrackChanged(force: true)
+            handlePlaybackStateChanged()
+        case .spotify:
+            musicPlayer.endGeneratingPlaybackNotifications()
+            resetTrackState()
+            SpotifyConnectService.shared.start()
+        }
+    }
+
+    private func resetTrackState() {
+        lastStateMutationTime = CACurrentMediaTime()
+        lyricsFetchTask?.cancel()
+        lyricsFetchTask = nil
+        cancelBoundaryTransition()
+        isLoadingLyrics = false
+        currentTrack = .placeholder
+        currentLyrics = .empty
+        currentLineIndex = nil
+        activeInterlude = nil
+        isInterludeRowVisible = false
+        playbackProgress = 0.0
+        currentPlaybackTimeSec = 0.0
+        isPlaying = false
+        anchorPlaybackTimeSec = 0
+        anchorMediaTime = 0
+        lastPersistentID = 0
+        lastPlaybackStoreID = ""
+        lastPlaybackTimeSec = 0
+        syncExternalEngines()
+    }
+
     // MARK: - Playback Monitoring and High-Precision DispatchSourceTimer
     public func startMonitoring() {
-        handleTrackChanged(force: true)
-        handlePlaybackStateChanged()
+        handlePlaybackSourceChanged()
 
         stopTimer()
         lastStateMutationTime = CACurrentMediaTime()
@@ -135,8 +211,10 @@ public final class AppleMusicMonitor: ObservableObject {
         let source = DispatchSource.makeTimerSource(flags: .strict, queue: timerQueue)
         source.schedule(deadline: .now(), repeating: .milliseconds(150), leeway: .milliseconds(20))
         source.setEventHandler { [weak self] in
+            guard let self = self else { return }
             counter.value &+= 1
-            if counter.value % 3 == 0 {
+            let isAppleMusic = self.sourceLock.withLock { $0 }
+            if isAppleMusic && counter.value % 3 == 0 {
                 // Read synchronous MediaPlayer XPC properties on timerQueue every ~450ms to keep @MainActor unblocked.
                 let snapshot = Self.readPlayerSnapshot()
                 Task { @MainActor [weak self] in
@@ -225,10 +303,12 @@ public final class AppleMusicMonitor: ObservableObject {
         lyricsFetchTask?.cancel()
         lyricsFetchTask = nil
         musicPlayer.endGeneratingPlaybackNotifications()
+        SpotifyConnectService.shared.stop()
     }
 
     // MARK: - Track Change Handling
     private func handleTrackChanged(force: Bool = false) {
+        guard playbackSource == .appleMusic else { return }
         guard let nowPlaying = musicPlayer.nowPlayingItem else {
             // Preserve current track and lyrics in background when IPC returns nil.
             if isInBackground { return }
@@ -334,6 +414,7 @@ public final class AppleMusicMonitor: ObservableObject {
     }
 
     private func handlePlaybackStateChanged() {
+        guard playbackSource == .appleMusic else { return }
         let newIsPlaying = (musicPlayer.playbackState == .playing)
         if isPlaying != newIsPlaying {
             lastStateMutationTime = CACurrentMediaTime()
@@ -372,8 +453,8 @@ public final class AppleMusicMonitor: ObservableObject {
     }
 
     private func tickWithSnapshot(_ snapshot: MusicPlayerSnapshot) {
-        // Discard snapshots captured before monitoring stopped or before a newer MainActor state mutation (seek, track change, play/pause).
-        guard timerSource != nil, snapshot.capturedAt >= lastStateMutationTime else { return }
+        // Discard snapshots when Spotify is active or captured before a newer MainActor state mutation.
+        guard playbackSource == .appleMusic, timerSource != nil, snapshot.capturedAt >= lastStateMutationTime else { return }
         let now = CACurrentMediaTime()
         lastTickTimestamp = now
 
@@ -683,6 +764,7 @@ public final class AppleMusicMonitor: ObservableObject {
 
     // MARK: - Seek Playback To Lyric Line
     public func seek(toMs targetLineTimeMs: Int) {
+        guard playbackSource == .appleMusic else { return }
         cancelBoundaryTransition()
         let rawMs = targetLineTimeMs - globalOffsetMs - currentLyrics.offsetMs
         let targetSec = max(0.0, Double(rawMs) / 1000.0)
@@ -696,6 +778,127 @@ public final class AppleMusicMonitor: ObservableObject {
             playbackProgress = min(max(targetSec / currentTrack.duration, 0.0), 1.0)
         }
         refreshCurrentLineIndex(forceSync: true)
+    }
+
+    // MARK: - Spotify Connect State Snapshot Handling
+    public func applySpotifySnapshot(_ snapshot: SpotifyTrackSnapshot?, from source: PlaybackSource) {
+        guard playbackSource == source else { return }
+
+        guard let snapshot = snapshot else {
+            if currentTrack.title != TrackInfo.placeholder.title {
+                resetTrackState()
+            }
+            return
+        }
+
+        let newTrack = snapshot.track
+        let isNewSong = (newTrack.title != currentTrack.title || newTrack.artist != currentTrack.artist)
+        let reportedSec = max(0.0, Double(snapshot.progressMs) / 1000.0)
+        let now = snapshot.capturedAt
+
+        if isNewSong {
+            lastStateMutationTime = CACurrentMediaTime()
+            lyricsFetchTask?.cancel()
+            cancelBoundaryTransition()
+            currentTrack = newTrack
+            currentLyrics = .empty
+            currentLineIndex = nil
+            activeInterlude = nil
+            isInterludeRowVisible = false
+            playbackProgress = 0.0
+            let wasPlaying = isPlaying
+            isPlaying = snapshot.isPlaying
+            currentPlaybackTimeSec = reportedSec
+            anchorPlaybackTimeSec = reportedSec
+            anchorMediaTime = now
+            lastPlaybackTimeSec = reportedSec
+            updatePlaybackProgress()
+            syncExternalEngines()
+            if wasPlaying != snapshot.isPlaying {
+                if snapshot.isPlaying {
+                    LiveActivityLyricsEngine.shared.handlePlaybackResumed(track: currentTrack)
+                } else {
+                    LiveActivityLyricsEngine.shared.handlePlaybackPaused()
+                }
+            }
+
+            isLoadingLyrics = true
+            lyricsFetchTask = Task { [weak self] in
+                guard let self = self else { return }
+                let fetched = await LyricsProviderService.shared.fetchLyrics(track: newTrack)
+                guard !Task.isCancelled, self.playbackSource == source else { return }
+                if let fetched = fetched {
+                    self.currentLyrics = fetched
+                } else {
+                    self.currentLyrics = .empty
+                }
+                self.isLoadingLyrics = false
+                self.refreshCurrentLineIndex(forceSync: true)
+            }
+        } else {
+            var didUpdateMetadata = false
+            if (currentTrack.artworkData == nil && newTrack.artworkData != nil)
+                || (currentTrack.duration <= 0 && newTrack.duration > 0) {
+                currentTrack = TrackInfo(
+                    title: currentTrack.title,
+                    artist: currentTrack.artist,
+                    album: currentTrack.album.isEmpty ? newTrack.album : currentTrack.album,
+                    duration: currentTrack.duration > 0 ? currentTrack.duration : newTrack.duration,
+                    artworkData: currentTrack.artworkData ?? newTrack.artworkData,
+                    genre: currentTrack.genre
+                )
+                didUpdateMetadata = true
+            }
+
+            let wasPlaying = isPlaying
+            isPlaying = snapshot.isPlaying
+
+            let shouldResyncAnchor: Bool
+            if snapshot.isPlaying {
+                let predictedSec = anchorPlaybackTimeSec + max(0, now - anchorMediaTime)
+                let drift = abs(reportedSec - predictedSec)
+                shouldResyncAnchor = (drift > 0.8 || !wasPlaying || anchorMediaTime == 0)
+            } else {
+                let delta = abs(reportedSec - currentPlaybackTimeSec)
+                shouldResyncAnchor = (delta > 0.5 || wasPlaying)
+            }
+
+            if shouldResyncAnchor {
+                cancelBoundaryTransition()
+                anchorPlaybackTimeSec = reportedSec
+                anchorMediaTime = now
+                currentPlaybackTimeSec = reportedSec
+                lastPlaybackTimeSec = reportedSec
+                updatePlaybackProgress()
+                refreshCurrentLineIndex(forceSync: true)
+            } else if didUpdateMetadata {
+                updatePlaybackProgress()
+                syncExternalEngines()
+            }
+
+            if wasPlaying != snapshot.isPlaying {
+                if snapshot.isPlaying {
+                    LiveActivityLyricsEngine.shared.handlePlaybackResumed(track: currentTrack)
+                } else {
+                    LiveActivityLyricsEngine.shared.handlePlaybackPaused()
+                }
+            }
+        }
+    }
+
+    public func updateArtworkIfCurrent(trackTitle: String, artist: String, artworkData: Data) {
+        guard playbackSource == .spotify else { return }
+        if currentTrack.title == trackTitle && currentTrack.artist == artist {
+            currentTrack = TrackInfo(
+                title: currentTrack.title,
+                artist: currentTrack.artist,
+                album: currentTrack.album,
+                duration: currentTrack.duration,
+                artworkData: artworkData,
+                genre: currentTrack.genre
+            )
+            syncExternalEngines()
+        }
     }
 
     // MARK: - Adjust Global Timing Offset

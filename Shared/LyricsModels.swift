@@ -51,7 +51,7 @@ public struct TrackInfo: Codable, Equatable, Sendable {
 
     public static let placeholder = TrackInfo(
         title: String(localized: "尚未播放音樂"),
-        artist: String(localized: "請在 Apple Music 播放歌曲"),
+        artist: String(localized: "請在音樂播放器開始播放歌曲"),
         album: "AuraLyrics",
         duration: 0,
         genre: ""
