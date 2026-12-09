@@ -78,6 +78,7 @@ public struct SpotifyBootstrapCredentials: Codable, Equatable, Sendable {
     /// Validates whether a hostname belongs to `spotify.com` or one of its subdomains.
     public static func isAllowedSpotifyDomain(_ host: String) -> Bool {
         let lower = host.lowercased()
+        guard !lower.isEmpty, !lower.hasPrefix(".") else { return false }
         return lower == "spotify.com" || lower.hasSuffix(".spotify.com")
     }
 
@@ -85,7 +86,7 @@ public struct SpotifyBootstrapCredentials: Codable, Equatable, Sendable {
     public static func isAllowedDealerHost(_ host: String) -> Bool {
         let lower = host.lowercased()
         return lower == "dealer.spotify.com"
-            || lower.range(of: #"^[a-z0-9-]+(-|\.)dealer\.spotify\.com$"#, options: .regularExpression) != nil
+            || lower.range(of: #"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(-|\.)dealer\.spotify\.com$"#, options: .regularExpression) != nil
     }
 
     /// Validates whether a hostname is a legitimate Spotify spclient host.
@@ -93,7 +94,7 @@ public struct SpotifyBootstrapCredentials: Codable, Equatable, Sendable {
         let lower = host.lowercased()
         return lower == "spclient.spotify.com"
             || lower == "spclient.wg.spotify.com"
-            || lower.range(of: #"^[a-z0-9-]+(-|\.)spclient\.spotify\.com$"#, options: .regularExpression) != nil
+            || lower.range(of: #"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(-|\.)spclient\.spotify\.com$"#, options: .regularExpression) != nil
     }
 
     /// Derives the spclient host from the regional dealer host when spclientHost was not directly observed.
@@ -288,13 +289,16 @@ public enum SpotifyClusterParser {
             ?? parseInt64(clusterObj["timestamp"])
             ?? nowEpochMs
 
-        let clampedDeltaMs: Int64
+        let deltaMs: Int64
         if isPlaying && stateTimestampMs > 0 {
-            clampedDeltaMs = max(0, min(5_000, nowEpochMs - stateTimestampMs))
+            deltaMs = max(0, nowEpochMs - stateTimestampMs)
         } else {
-            clampedDeltaMs = 0
+            deltaMs = 0
         }
-        let effectiveProgressMs = Int(max(0, basePosMs + clampedDeltaMs))
+        let (sum, overflow) = basePosMs.addingReportingOverflow(deltaMs)
+        let rawProgressMs = overflow ? Int64.max : max(0, sum)
+        let clampedProgressMs = durationMs > 0 ? min(rawProgressMs, durationMs) : rawProgressMs
+        let effectiveProgressMs = Int(min(clampedProgressMs, Int64(Int.max)))
 
         let artworkURL = resolveArtworkURL(from: metadata)
 
@@ -344,8 +348,11 @@ public enum SpotifyClusterParser {
         ]
         for key in candidateKeys {
             guard let raw = metadata[key] as? String, !raw.isEmpty else { continue }
-            if raw.hasPrefix("https://") || raw.hasPrefix("http://") {
+            if raw.hasPrefix("https://") {
                 return raw
+            }
+            if raw.hasPrefix("http://") {
+                return "https://" + String(raw.dropFirst("http://".count))
             }
             if raw.hasPrefix("spotify:image:") {
                 let hash = String(raw.dropFirst("spotify:image:".count))

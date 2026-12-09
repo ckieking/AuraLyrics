@@ -20,6 +20,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     @Published public private(set) var playerStatusText: String = String(localized: "尚未連線")
     @Published public private(set) var lastPushDate: Date? = nil
     @Published public private(set) var latestSnapshot: SpotifyTrackSnapshot? = nil
+    public var isInteractiveLoginPresented: Bool = false
 
     /// Optional callback invoked whenever a new track or playback state snapshot is parsed.
     public var onSnapshotReceived: ((SpotifyTrackSnapshot?) -> Void)?
@@ -31,7 +32,6 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     private var credentials: SpotifyBootstrapCredentials?
     private var isServiceActive: Bool = false
     private var isInBackground: Bool = false
-    public var isInteractiveLoginPresented: Bool = false
 
     private var urlSession: URLSession?
     private var webSocketTask: URLSessionWebSocketTask?
@@ -41,6 +41,8 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt: Int = 0
     private var authRetryCount: Int = 0
+    private var refreshGeneration: UInt64 = 0
+    private var hasReceivedMessageOnCurrentSocket: Bool = false
     private var activeConnectionId: String?
 
     private var backgroundWebView: WKWebView?
@@ -48,10 +50,12 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     private var bootstrapContinuation: CheckedContinuation<SpotifyBootstrapCredentials, Error>?
     private var refreshTimeoutItem: DispatchWorkItem?
     private var cookieDebounceTask: Task<Void, Never>?
+    private var inFlightArtworkURLs: Set<String> = []
 
     private let artworkCache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
         cache.countLimit = 80
+        cache.totalCostLimit = 20 * 1024 * 1024
         return cache
     }()
 
@@ -147,16 +151,22 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             var updated = self.credentials ?? SpotifyBootstrapCredentials(accessToken: "")
 
             if let token = payload["accessToken"] as? String, !token.isEmpty {
+                let isNewToken = (updated.accessToken != token)
                 updated.accessToken = token
-            }
-            if let expMs = self.parseDouble(payload["accessTokenExpirationMs"]), expMs > 0 {
-                updated.accessTokenExpirationMs = expMs
+                if let expMs = self.parseDouble(payload["accessTokenExpirationMs"]), expMs > 0 {
+                    updated.accessTokenExpirationMs = expMs
+                } else if isNewToken {
+                    updated.accessTokenExpirationMs = 0
+                }
             }
             if let clientToken = payload["clientToken"] as? String, !clientToken.isEmpty {
+                let isNewClientToken = (updated.clientToken != clientToken)
                 updated.clientToken = clientToken
-            }
-            if let clientExpMs = self.parseDouble(payload["clientTokenExpirationMs"]), clientExpMs > 0 {
-                updated.clientTokenExpirationMs = clientExpMs
+                if let clientExpMs = self.parseDouble(payload["clientTokenExpirationMs"]), clientExpMs > 0 {
+                    updated.clientTokenExpirationMs = clientExpMs
+                } else if isNewClientToken {
+                    updated.clientTokenExpirationMs = 0
+                }
             }
             if let dealerHost = payload["dealerHost"] as? String, !dealerHost.isEmpty {
                 let normalized = self.normalizeHost(dealerHost)
@@ -181,12 +191,14 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 self.isLoggedIn = true
             }
             self.hasCompleteCredentials = updated.isCompleteForConnect
-                && !updated.isAccessTokenExpiring(marginSeconds: 60)
-                && !updated.isClientTokenExpiring(marginSeconds: 60)
+                && !updated.isAccessTokenExpiring(marginSeconds: 120)
+                && !updated.isClientTokenExpiring(marginSeconds: 300)
 
             guard self.hasCompleteCredentials else { return }
 
-            self.authRetryCount = 0
+            if self.isInteractiveLoginPresented {
+                self.authRetryCount = 0
+            }
             self.refreshTimeoutItem?.cancel()
             self.refreshTimeoutItem = nil
 
@@ -276,8 +288,19 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         return try await task.value
     }
 
+    public func resumeConnectionAfterLoginIfNeeded() {
+        if isServiceActive && hasCompleteCredentials && webSocketTask == nil && connectTask == nil {
+            connectDealerIfPossible()
+        }
+    }
+
     private func openDealerWebSocket(with creds: SpotifyBootstrapCredentials) {
+        guard SpotifyBootstrapCredentials.isAllowedDealerHost(creds.dealerHost) else {
+            connectionState = .error("Invalid dealer host")
+            return
+        }
         disconnectDealer(resetState: false)
+        hasReceivedMessageOnCurrentSocket = false
         connectionState = .connecting
         playerStatusText = String(localized: "正在連線至 Spotify Connect...")
 
@@ -375,6 +398,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         }
 
         guard let text = textPayload, !text.isEmpty else { return }
+        hasReceivedMessageOnCurrentSocket = true
 
         if text.contains("\"type\":\"pong\"") {
             return
@@ -396,6 +420,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     }
 
     private func handleDealerDisconnected(error: Error) {
+        let receivedAnyMessage = hasReceivedMessageOnCurrentSocket
         disconnectDealer(resetState: false)
         guard isServiceActive, isLoggedIn else {
             connectionState = .disconnected
@@ -403,6 +428,12 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         }
 
         reconnectAttempt += 1
+        if !receivedAnyMessage && reconnectAttempt >= 3 {
+            reconnectAttempt = 0
+            invalidateAccessTokenAndRefresh()
+            return
+        }
+
         let delays: [TimeInterval] = [2.0, 5.0, 10.0, 30.0]
         let delay = delays[min(reconnectAttempt - 1, delays.count - 1)]
         connectionState = .connecting
@@ -468,7 +499,12 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return }
+            guard !Task.isCancelled,
+                  isServiceActive,
+                  activeConnectionId == connectionId,
+                  let http = response as? HTTPURLResponse else {
+                return
+            }
 
             if http.statusCode == 401 || http.statusCode == 403 {
                 invalidateAccessTokenAndRefresh()
@@ -494,6 +530,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 handleDealerDisconnected(error: URLError(.badServerResponse))
             }
         } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                return
+            }
+            guard isServiceActive, activeConnectionId == connectionId else { return }
             playerStatusText = String(localized: "連線異常：\(error.localizedDescription)")
             handleDealerDisconnected(error: error)
         }
@@ -547,14 +587,16 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             let cacheKey = artworkURL as NSString
             if let cached = artworkCache.object(forKey: cacheKey) {
                 enrichedTrack.artworkData = cached as Data
-            } else if let url = URL(string: artworkURL) {
+            } else if !inFlightArtworkURLs.contains(artworkURL), let url = URL(string: artworkURL) {
+                inFlightArtworkURLs.insert(artworkURL)
                 Task { [weak self] in
                     guard let self = self else { return }
+                    defer { self.inFlightArtworkURLs.remove(artworkURL) }
                     if let (bytes, response) = try? await URLSession.shared.data(from: url),
                        let http = response as? HTTPURLResponse,
                        (200...299).contains(http.statusCode),
                        !bytes.isEmpty {
-                        self.artworkCache.setObject(bytes as NSData, forKey: cacheKey)
+                        self.artworkCache.setObject(bytes as NSData, forKey: cacheKey, cost: bytes.count)
                         self.onArtworkDownloaded?(title, artist, bytes)
                     }
                 }
@@ -604,6 +646,9 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         }
         hasCompleteCredentials = false
 
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+
         connectionState = .bootstrapping
         playerStatusText = String(localized: "正在更新 Spotify 連線授權...")
 
@@ -613,7 +658,9 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
                 let timeoutItem = DispatchWorkItem { [weak self] in
                     Task { @MainActor [weak self] in
-                        guard let self = self, let cont = self.bootstrapContinuation else { return }
+                        guard let self = self,
+                              self.refreshGeneration == generation,
+                              let cont = self.bootstrapContinuation else { return }
                         self.bootstrapContinuation = nil
                         self.cleanupBackgroundWebView()
                         cont.resume(throwing: SpotifyConnectError.bootstrapTimeout)
@@ -653,7 +700,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                guard let self = self else { return }
+                guard let self = self, self.refreshGeneration == generation else { return }
                 self.cleanupBackgroundWebView()
                 if let cont = self.bootstrapContinuation {
                     self.bootstrapContinuation = nil
@@ -769,17 +816,27 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 return;
             }
             if (anonymousTokens.has(token)) return;
-            var changed = (collected.accessToken !== token) || (expMs > 0 && collected.accessTokenExpirationMs !== expMs);
+            var isNew = (collected.accessToken !== token);
+            var changed = isNew || (expMs > 0 && collected.accessTokenExpirationMs !== expMs);
             collected.accessToken = token;
-            if (expMs && expMs > 0) collected.accessTokenExpirationMs = expMs;
+            if (expMs && expMs > 0) {
+                collected.accessTokenExpirationMs = expMs;
+            } else if (isNew) {
+                collected.accessTokenExpirationMs = 0;
+            }
             if (changed) emitUpdate();
         }
 
         function setClientToken(token, expMs) {
             if (!token || typeof token !== 'string') return;
-            var changed = (collected.clientToken !== token);
+            var isNew = (collected.clientToken !== token);
+            var changed = isNew || (expMs > 0 && collected.clientTokenExpirationMs !== expMs);
             collected.clientToken = token;
-            if (expMs && expMs > 0) collected.clientTokenExpirationMs = expMs;
+            if (expMs && expMs > 0) {
+                collected.clientTokenExpirationMs = expMs;
+            } else if (isNew) {
+                collected.clientTokenExpirationMs = 0;
+            }
             if (changed) emitUpdate();
         }
 
@@ -871,10 +928,11 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             window.fetch = async function(...args) {
                 var reqUrl = '';
                 try {
-                    reqUrl = (typeof args[0] === 'string') ? args[0] : (args[0] && args[0].url ? args[0].url : '');
+                    var arg0 = args[0];
+                    reqUrl = (typeof arg0 === 'string') ? arg0 : (arg0 && (arg0.url || arg0.href) ? (arg0.url || arg0.href) : '');
                     inspectRequestHost(reqUrl);
                     if (args[1] && args[1].headers) inspectHeaders(args[1].headers, reqUrl);
-                    if (args[0] && args[0].headers) inspectHeaders(args[0].headers, reqUrl);
+                    if (arg0 && arg0.headers) inspectHeaders(arg0.headers, reqUrl);
                 } catch(e) {}
                 var response = await origFetch.apply(this, args);
                 try {
@@ -978,6 +1036,9 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 // MARK: - WKScriptMessageHandler
 extension SpotifyConnectService: WKScriptMessageHandler {
     nonisolated public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else {
+            return
+        }
         let originHost = message.frameInfo.securityOrigin.host
         guard SpotifyBootstrapCredentials.isAllowedSpotifyDomain(originHost) else {
             return
@@ -1025,7 +1086,9 @@ extension SpotifyConnectService: WKHTTPCookieStoreObserver {
 // MARK: - WKNavigationDelegate
 extension SpotifyConnectService: WKNavigationDelegate {
     public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if webView == backgroundWebView, let url = navigationAction.request.url {
+        if webView == backgroundWebView,
+           navigationAction.targetFrame?.isMainFrame == true,
+           let url = navigationAction.request.url {
             if url.path.contains("/login") || url.host == "accounts.spotify.com" {
                 decisionHandler(.cancel)
                 logout()
@@ -1136,6 +1199,7 @@ public struct SpotifyWebLoginSheet: View {
             }
             .onDisappear {
                 spotifyService.isInteractiveLoginPresented = false
+                spotifyService.resumeConnectionAfterLoginIfNeeded()
             }
             .onChange(of: spotifyService.hasCompleteCredentials) { _, ready in
                 if ready {
@@ -1165,6 +1229,9 @@ public struct SpotifyWebViewRepresentable: UIViewRepresentable {
         }
 
         public func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if navigationAction.targetFrame == nil {
+                webView.load(navigationAction.request)
+            }
             return nil
         }
 
@@ -1191,14 +1258,16 @@ public struct SpotifyWebViewRepresentable: UIViewRepresentable {
         context.coordinator.webView = webView
 
         context.coordinator.progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak coordinator = context.coordinator] wv, _ in
+            let progressValue = wv.estimatedProgress
             DispatchQueue.main.async {
-                coordinator?.parent.progress = wv.estimatedProgress
+                coordinator?.parent.progress = progressValue
             }
         }
 
         context.coordinator.loadingObservation = webView.observe(\.isLoading, options: [.new]) { [weak coordinator = context.coordinator] wv, _ in
+            let loadingValue = wv.isLoading
             DispatchQueue.main.async {
-                coordinator?.parent.isLoading = wv.isLoading
+                coordinator?.parent.isLoading = loadingValue
             }
         }
 
@@ -1248,6 +1317,8 @@ public enum SpotifyConnectError: LocalizedError {
             return String(localized: "Spotify 憑證同步逾時，請重新登入")
         case .backgroundRefreshBlocked:
             return String(localized: "背景模式下無法自動續期授權，請切回 App 重新同步")
+        case .interactiveLoginInProgress:
+            return String(localized: "正在進行 Spotify 互動登入")
         }
     }
 }
