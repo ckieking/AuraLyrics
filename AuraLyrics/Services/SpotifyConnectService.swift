@@ -284,13 +284,6 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         return host
     }
 
-    private func parseDouble(_ value: Any?) -> Double? {
-        if let d = value as? Double { return d }
-        if let i = value as? Int { return Double(i) }
-        if let s = value as? String { return Double(s) }
-        return nil
-    }
-
     // MARK: - Dealer WebSocket Connection & Reconnection
     private func connectDealerIfPossible() {
         guard isServiceActive, !isLogoutCleanupPending else { return }
@@ -314,10 +307,32 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 self.playerStatusText = String(localized: "未登入")
             } catch SpotifyConnectError.interactiveLoginInProgress {
                 return
+            } catch SpotifyConnectError.bootstrapTimeout, is URLError {
+                self.scheduleTransientReconnect(reason: String(localized: "憑證同步逾時，正在重試..."))
             } catch {
                 self.connectionState = .tokenExpired
                 self.playerStatusText = String(localized: "授權已過期，請回到 App 重新同步")
             }
+        }
+    }
+
+    private func scheduleTransientReconnect(reason: String) {
+        guard isServiceActive, isLoggedIn, !isLogoutCleanupPending else { return }
+        reconnectAttempt += 1
+        guard reconnectAttempt <= 4 else {
+            connectionState = .tokenExpired
+            playerStatusText = String(localized: "授權已過期，請回到 App 重新同步")
+            return
+        }
+        let delays: [TimeInterval] = [3.0, 6.0, 12.0, 24.0]
+        let delay = delays[min(reconnectAttempt - 1, delays.count - 1)]
+        connectionState = .connecting
+        playerStatusText = reason
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self = self, self.isServiceActive else { return }
+            self.connectDealerIfPossible()
         }
     }
 
@@ -357,7 +372,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     }
 
     public func resumeConnectionAfterLoginIfNeeded() {
-        if isServiceActive && hasCompleteCredentials && webSocketTask == nil && connectTask == nil {
+        if isServiceActive && isLoggedIn && !isLogoutCleanupPending && webSocketTask == nil && connectTask == nil {
             connectDealerIfPossible()
         }
     }
@@ -489,11 +504,11 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             return
         }
 
-        if let snapshot = SpotifyClusterParser.parseDealerMessage(text, receivedAtCFTime: receivedAt) {
+        if let result = SpotifyClusterParser.parseDealerMessage(text, receivedAtCFTime: receivedAt) {
             self.reconnectAttempt = 0
             self.connectionState = .connected
             self.lastPushDate = Date()
-            applySnapshot(snapshot)
+            applyClusterResult(result)
         }
     }
 
@@ -609,11 +624,11 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 connectionState = .connected
                 lastPushDate = Date()
 
-                if let initialSnapshot = SpotifyClusterParser.parseClusterJSONData(
+                if let initialResult = SpotifyClusterParser.parseClusterJSONData(
                     data,
                     receivedAtCFTime: CACurrentMediaTime()
                 ) {
-                    applySnapshot(initialSnapshot)
+                    applyClusterResult(initialResult)
                 } else {
                     playerStatusText = String(localized: "已連線（等待 Spotify 播放）")
                 }
@@ -656,6 +671,17 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self = self, self.isServiceActive else { return }
             self.connectDealerIfPossible()
+        }
+    }
+
+    private func applyClusterResult(_ result: SpotifyClusterParseResult) {
+        switch result {
+        case .idle:
+            playerStatusText = String(localized: "目前未在任何裝置播放音樂")
+            latestSnapshot = nil
+            onSnapshotReceived?(nil)
+        case .snapshot(let snapshot):
+            applySnapshot(snapshot)
         }
     }
 
@@ -900,7 +926,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     }
 
     // MARK: - Passive WebKit Bootstrap Script
-    public static let bootstrapInterceptorScript = """
+    public static let bootstrapInterceptorScript = #"""
     (function() {
         if (window !== window.top) return;
         var pageHost = (location && location.hostname ? location.hostname : '').toLowerCase();
@@ -928,13 +954,13 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         function isAllowedDealerHost(hostname) {
             if (!hostname) return false;
             var lower = hostname.toLowerCase();
-            return lower === 'dealer.spotify.com' || /^[a-z0-9-]+(-|\.)dealer\.spotify\.com$/.test(lower);
+            return lower === 'dealer.spotify.com' || /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(-|\.)dealer\.spotify\.com$/.test(lower);
         }
 
         function isAllowedSpclientHost(hostname) {
             if (!hostname) return false;
             var lower = hostname.toLowerCase();
-            return lower === 'spclient.spotify.com' || lower === 'spclient.wg.spotify.com' || /^[a-z0-9-]+(-|\.)spclient\.spotify\.com$/.test(lower);
+            return lower === 'spclient.spotify.com' || lower === 'spclient.wg.spotify.com' || /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(-|\.)spclient\.spotify\.com$/.test(lower);
         }
 
         function emitUpdate() {
@@ -1084,8 +1110,8 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                     var arg0 = args[0];
                     reqUrl = (typeof arg0 === 'string') ? arg0 : (arg0 && (arg0.url || arg0.href) ? (arg0.url || arg0.href) : '');
                     inspectRequestHost(reqUrl);
-                    if (args[1] && args[1].headers) inspectHeaders(args[1].headers, reqUrl);
                     if (arg0 && arg0.headers) inspectHeaders(arg0.headers, reqUrl);
+                    if (args[1] && args[1].headers) inspectHeaders(args[1].headers, reqUrl);
                 } catch(e) {}
                 var response = await origFetch.apply(this, args);
                 try {
@@ -1166,7 +1192,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         setTimeout(scanDOM, 800);
         setTimeout(scanDOM, 2000);
     })();
-    """
+    """#
 
     public static func createWebViewConfiguration(scriptHandler: WKScriptMessageHandler) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
@@ -1216,7 +1242,8 @@ private struct BootstrapPayloadTransfer: Sendable {
 // MARK: - WKScriptMessageHandler
 extension SpotifyConnectService: WKScriptMessageHandler {
     nonisolated public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame else {
+        guard message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.`protocol`.lowercased() == "https" else {
             return
         }
         let originHost = message.frameInfo.securityOrigin.host
@@ -1420,12 +1447,12 @@ public struct SpotifyWebViewRepresentable: UIViewRepresentable {
     @Binding var progress: Double
     @Binding var reloadTrigger: Bool
 
+    @MainActor
     public class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var parent: SpotifyWebViewRepresentable
         var progressObservation: NSKeyValueObservation?
         var loadingObservation: NSKeyValueObservation?
         var lastReloadTrigger: Bool = false
-        weak var webView: WKWebView?
 
         init(parent: SpotifyWebViewRepresentable) {
             self.parent = parent
@@ -1459,18 +1486,17 @@ public struct SpotifyWebViewRepresentable: UIViewRepresentable {
         webView.customUserAgent = SpotifyConnectService.desktopUserAgent
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        context.coordinator.webView = webView
 
-        context.coordinator.progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak coordinator = context.coordinator] wv, _ in
-            let progressValue = wv.estimatedProgress
-            DispatchQueue.main.async {
+        context.coordinator.progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak coordinator = context.coordinator] _, change in
+            guard let progressValue = change.newValue else { return }
+            Task { @MainActor in
                 coordinator?.parent.progress = progressValue
             }
         }
 
-        context.coordinator.loadingObservation = webView.observe(\.isLoading, options: [.new]) { [weak coordinator = context.coordinator] wv, _ in
-            let loadingValue = wv.isLoading
-            DispatchQueue.main.async {
+        context.coordinator.loadingObservation = webView.observe(\.isLoading, options: [.new]) { [weak coordinator = context.coordinator] _, change in
+            guard let loadingValue = change.newValue else { return }
+            Task { @MainActor in
                 coordinator?.parent.isLoading = loadingValue
             }
         }
@@ -1504,7 +1530,6 @@ public struct SpotifyWebViewRepresentable: UIViewRepresentable {
         coordinator.loadingObservation?.invalidate()
         coordinator.loadingObservation = nil
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "spotifyBootstrapHandler")
-        coordinator.webView = nil
     }
 }
 

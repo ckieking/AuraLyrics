@@ -148,6 +148,12 @@ public enum SpotifyConnectState: Equatable, Sendable {
     case error(String)
 }
 
+/// Result of parsing a Spotify Connect cluster payload.
+public enum SpotifyClusterParseResult: Equatable, Sendable {
+    case snapshot(SpotifyTrackSnapshot)
+    case idle
+}
+
 /// Stateless parser for Spotify Dealer WebSocket frames and Connect State cluster JSON payloads.
 public enum SpotifyClusterParser {
     /// Extracts `Spotify-Connection-Id` from a Dealer pusher connection message.
@@ -173,12 +179,12 @@ public enum SpotifyClusterParser {
         return suffix.isEmpty ? nil : suffix
     }
 
-    /// Parses a Dealer WebSocket text message and returns a track snapshot if it carries a cluster update.
+    /// Parses a Dealer WebSocket text message and returns a cluster parse result if it carries a cluster update.
     public static func parseDealerMessage(
         _ text: String,
         receivedAtCFTime: CFTimeInterval,
         nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
-    ) -> SpotifyTrackSnapshot? {
+    ) -> SpotifyClusterParseResult? {
         guard let data = text.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -209,8 +215,8 @@ public enum SpotifyClusterParser {
                 return nil
             }
             if let directData = strPayload.data(using: .utf8),
-               let snapshot = parseClusterJSONData(directData, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs) {
-                return snapshot
+               let result = parseClusterJSONData(directData, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs) {
+                return result
             }
             if let decodedData = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters) {
                 if let gunzipped = decompressGzip(decodedData) {
@@ -228,7 +234,7 @@ public enum SpotifyClusterParser {
         _ data: Data,
         receivedAtCFTime: CFTimeInterval,
         nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
-    ) -> SpotifyTrackSnapshot? {
+    ) -> SpotifyClusterParseResult? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
@@ -240,14 +246,17 @@ public enum SpotifyClusterParser {
         _ root: [String: Any],
         receivedAtCFTime: CFTimeInterval,
         nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
-    ) -> SpotifyTrackSnapshot? {
+    ) -> SpotifyClusterParseResult? {
         let clusterObj = (root["cluster"] as? [String: Any]) ?? root
         guard let playerState = clusterObj["player_state"] as? [String: Any] else {
+            if root["cluster"] != nil || clusterObj["active_device_id"] != nil || clusterObj["devices"] != nil {
+                return .idle
+            }
             return nil
         }
 
         guard let track = playerState["track"] as? [String: Any] else {
-            return nil
+            return .idle
         }
 
         let trackURI = (track["uri"] as? String) ?? ""
@@ -257,7 +266,7 @@ public enum SpotifyClusterParser {
         let isAdMeta = (metadata["is_advertisement"] as? String)?.lowercased() == "true"
             || (metadata["is_advertisement"] as? Bool) == true
         if isAdURI || isAdMeta {
-            return SpotifyTrackSnapshot(
+            return .snapshot(SpotifyTrackSnapshot(
                 track: .placeholder,
                 trackURI: trackURI,
                 artworkURL: nil,
@@ -265,12 +274,12 @@ public enum SpotifyClusterParser {
                 progressMs: 0,
                 capturedAt: receivedAtCFTime,
                 isAdvertisement: true
-            )
+            ))
         }
 
         let title = (metadata["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !title.isEmpty else {
-            return nil
+            return .idle
         }
 
         let artist = extractArtists(from: metadata)
@@ -311,7 +320,7 @@ public enum SpotifyClusterParser {
             genre: ""
         )
 
-        return SpotifyTrackSnapshot(
+        return .snapshot(SpotifyTrackSnapshot(
             track: trackInfo,
             trackURI: trackURI,
             artworkURL: artworkURL,
@@ -319,7 +328,7 @@ public enum SpotifyClusterParser {
             progressMs: effectiveProgressMs,
             capturedAt: receivedAtCFTime,
             isAdvertisement: false
-        )
+        ))
     }
 
     /// Combines `artist_name` and numbered `artist_name:1..n` metadata keys into a comma-separated string.
