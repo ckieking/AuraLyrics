@@ -39,7 +39,7 @@ public final class AppleMusicMonitor: ObservableObject {
     }
 
     private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
-    private let sourceLock = OSAllocatedUnfairLock<Bool>(initialState: true)
+    nonisolated private let sourceLock = OSAllocatedUnfairLock<Bool>(initialState: true)
     private let timerQueue = DispatchQueue(label: "com.auralyrics.monitor.timerQueue", qos: .userInitiated)
     private var timerSource: DispatchSourceTimer?
     private var boundaryTransitionTask: Task<Void, Never>?
@@ -167,6 +167,7 @@ public final class AppleMusicMonitor: ObservableObject {
         switch playbackSource {
         case .appleMusic:
             SpotifyConnectService.shared.stop()
+            resetTrackState()
             musicPlayer.beginGeneratingPlaybackNotifications()
             handleTrackChanged(force: true)
             handlePlaybackStateChanged()
