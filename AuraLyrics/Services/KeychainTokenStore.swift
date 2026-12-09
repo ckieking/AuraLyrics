@@ -5,12 +5,16 @@ import Security
 public enum KeychainTokenStore {
     private static let service = "com.auralyrics.spotify.credentials"
     private static let account = "default"
+    private static let lock = NSLock()
 
     @discardableResult
     public static func save(_ credentials: SpotifyBootstrapCredentials) -> Bool {
         guard let encoded = try? JSONEncoder().encode(credentials) else {
             return false
         }
+
+        lock.lock()
+        defer { lock.unlock() }
 
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -32,13 +36,22 @@ public enum KeychainTokenStore {
             var addQuery = baseQuery
             addQuery[kSecValueData as String] = encoded
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            if addStatus == errSecSuccess {
+                return true
+            }
+            if addStatus == errSecDuplicateItem {
+                return SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary) == errSecSuccess
+            }
         }
 
         return false
     }
 
     public static func load() -> SpotifyBootstrapCredentials? {
+        lock.lock()
+        defer { lock.unlock() }
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -58,6 +71,9 @@ public enum KeychainTokenStore {
 
     @discardableResult
     public static func clear() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

@@ -68,12 +68,40 @@ public struct SpotifyBootstrapCredentials: Codable, Equatable, Sendable {
         return now.timeIntervalSince1970 >= (expirySec - marginSeconds)
     }
 
+    /// Returns true if the client token is expired or within the given safety margin (in seconds).
+    public func isClientTokenExpiring(marginSeconds: TimeInterval = 300, now: Date = Date()) -> Bool {
+        guard clientTokenExpirationMs > 0 else { return false }
+        let expirySec = clientTokenExpirationMs / 1000.0
+        return now.timeIntervalSince1970 >= (expirySec - marginSeconds)
+    }
+
+    /// Validates whether a hostname belongs to `spotify.com` or one of its subdomains.
+    public static func isAllowedSpotifyDomain(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower == "spotify.com" || lower.hasSuffix(".spotify.com")
+    }
+
+    /// Validates whether a hostname is a legitimate Spotify Dealer WebSocket host.
+    public static func isAllowedDealerHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower == "dealer.spotify.com"
+            || lower.range(of: #"^[a-z0-9-]+(-|\.)dealer\.spotify\.com$"#, options: .regularExpression) != nil
+    }
+
+    /// Validates whether a hostname is a legitimate Spotify spclient host.
+    public static func isAllowedSpclientHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower == "spclient.spotify.com"
+            || lower == "spclient.wg.spotify.com"
+            || lower.range(of: #"^[a-z0-9-]+(-|\.)spclient\.spotify\.com$"#, options: .regularExpression) != nil
+    }
+
     /// Derives the spclient host from the regional dealer host when spclientHost was not directly observed.
     public var resolvedSpclientHost: String {
-        if !spclientHost.isEmpty {
+        if !spclientHost.isEmpty && Self.isAllowedSpclientHost(spclientHost) {
             return spclientHost
         }
-        if dealerHost.contains("-dealer.spotify.com") {
+        if dealerHost.contains("-dealer.spotify.com") && Self.isAllowedDealerHost(dealerHost) {
             return dealerHost.replacingOccurrences(of: "-dealer.spotify.com", with: "-spclient.spotify.com")
         }
         return "spclient.wg.spotify.com"
@@ -172,14 +200,18 @@ public enum SpotifyClusterParser {
         }
 
         if let strPayload = firstPayload as? String {
-            if isGzipped, let rawBytes = Data(base64Encoded: strPayload), let gunzipped = decompressGzip(rawBytes) {
-                return parseClusterJSONData(gunzipped, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
+            if isGzipped {
+                if let rawBytes = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters),
+                   let gunzipped = decompressGzip(rawBytes) {
+                    return parseClusterJSONData(gunzipped, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
+                }
+                return nil
             }
             if let directData = strPayload.data(using: .utf8),
                let snapshot = parseClusterJSONData(directData, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs) {
                 return snapshot
             }
-            if let decodedData = Data(base64Encoded: strPayload) {
+            if let decodedData = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters) {
                 if let gunzipped = decompressGzip(decodedData) {
                     return parseClusterJSONData(gunzipped, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
                 }
@@ -246,7 +278,7 @@ public enum SpotifyClusterParser {
         let durationSec = max(0, Double(durationMs) / 1000.0)
 
         let isPaused = (playerState["is_paused"] as? Bool) ?? false
-        let isPlayingFlag = (playerState["is_playing"] as? Bool) ?? true
+        let isPlayingFlag = (playerState["is_playing"] as? Bool) ?? false
         let isPlaying = isPlayingFlag && !isPaused
 
         let basePosMs = parseInt64(playerState["position_as_of_timestamp"])
@@ -325,32 +357,33 @@ public enum SpotifyClusterParser {
         return nil
     }
 
-    /// Decompresses an RFC 1952 Gzip payload by stripping the Gzip header and inflating the raw deflate stream.
+    /// Decompresses an RFC 1952 Gzip payload by stripping the Gzip header and streaming-inflating the raw deflate stream.
     public static func decompressGzip(_ data: Data) -> Data? {
-        guard data.count > 18,
-              data[0] == 0x1F,
-              data[1] == 0x8B,
-              data[2] == 0x08 else {
+        let bytes = [UInt8](data)
+        guard bytes.count > 18,
+              bytes[0] == 0x1F,
+              bytes[1] == 0x8B,
+              bytes[2] == 0x08 else {
             return nil
         }
 
-        let flags = data[3]
+        let flags = bytes[3]
         var offset = 10
 
         // FEXTRA
         if (flags & 0x04) != 0 {
-            guard offset + 2 <= data.count else { return nil }
-            let extraLen = Int(data[offset]) | (Int(data[offset + 1]) << 8)
+            guard offset + 2 <= bytes.count else { return nil }
+            let extraLen = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
             offset += 2 + extraLen
         }
         // FNAME
         if (flags & 0x08) != 0 {
-            while offset < data.count && data[offset] != 0 { offset += 1 }
+            while offset < bytes.count && bytes[offset] != 0 { offset += 1 }
             offset += 1
         }
         // FCOMMENT
         if (flags & 0x10) != 0 {
-            while offset < data.count && data[offset] != 0 { offset += 1 }
+            while offset < bytes.count && bytes[offset] != 0 { offset += 1 }
             offset += 1
         }
         // FHCRC
@@ -359,33 +392,65 @@ public enum SpotifyClusterParser {
         }
 
         // Trailer is 8 bytes (CRC32 + ISIZE)
-        guard offset < data.count - 8 else { return nil }
-        let deflateSlice = data.subdata(in: offset..<(data.count - 8))
+        guard offset < bytes.count - 8 else { return nil }
+        let deflateCount = (bytes.count - 8) - offset
+        guard deflateCount > 0 else { return nil }
 
-        let bufferSize = max(65_536, deflateSlice.count * 8)
-        let destinationBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
-        defer { destinationBuffer.deallocate() }
+        let dummyPtr = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        defer { dummyPtr.deallocate() }
+        var stream = compression_stream(
+            dst_ptr: dummyPtr,
+            dst_size: 0,
+            src_ptr: UnsafePointer(dummyPtr),
+            src_size: 0,
+            state: nil
+        )
+        guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            return nil
+        }
+        defer { compression_stream_destroy(&stream) }
 
-        let decompressedCount = deflateSlice.withUnsafeBytes { sourcePtr -> Int in
-            guard let baseAddress = sourcePtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-            return compression_decode_buffer(
-                destinationBuffer,
-                bufferSize,
-                baseAddress,
-                deflateSlice.count,
-                nil,
-                COMPRESSION_ZLIB
-            )
+        let chunkSize = 16_384
+        let maxDecompressedBytes = 4 * 1024 * 1024
+        let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        defer { dstBuffer.deallocate() }
+
+        var output = Data()
+        let succeeded = bytes.withUnsafeBufferPointer { srcBuffer -> Bool in
+            guard let base = srcBuffer.baseAddress else { return false }
+            stream.src_ptr = base.advanced(by: offset)
+            stream.src_size = deflateCount
+
+            while true {
+                stream.dst_ptr = dstBuffer
+                stream.dst_size = chunkSize
+                let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                let produced = chunkSize - stream.dst_size
+                if produced > 0 {
+                    if output.count + produced > maxDecompressedBytes {
+                        return false
+                    }
+                    output.append(dstBuffer, count: produced)
+                }
+                if status == COMPRESSION_STATUS_END {
+                    return true
+                }
+                if status == COMPRESSION_STATUS_ERROR {
+                    return false
+                }
+                if produced == 0 && stream.src_size == 0 {
+                    return false
+                }
+            }
         }
 
-        guard decompressedCount > 0 else { return nil }
-        return Data(bytes: destinationBuffer, count: decompressedCount)
+        return succeeded ? output : nil
     }
 
     private static func parseInt64(_ value: Any?) -> Int64? {
         if let intVal = value as? Int64 { return intVal }
         if let intVal = value as? Int { return Int64(intVal) }
-        if let doubleVal = value as? Double { return Int64(doubleVal) }
+        if let doubleVal = value as? Double, doubleVal.isFinite { return Int64(exactly: doubleVal.rounded(.towardZero)) }
         if let strVal = value as? String { return Int64(strVal) }
         return nil
     }
