@@ -900,8 +900,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
               trackId.count <= 64,
               trackId.range(of: #"\A[A-Za-z0-9]+\z"#, options: .regularExpression) != nil,
               let creds = self.credentials,
-              !creds.accessToken.isEmpty,
-              let url = URL(string: "https://api.spotify.com/v1/tracks/\(trackId)") else {
+              !creds.accessToken.isEmpty else {
             return
         }
 
@@ -924,97 +923,40 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                     self?.trackMetadataResolveTaskID = nil
                 }
             }
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 12.0
-            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-            let fetchedData: Data
-            let fetchedResponse: URLResponse
-            do {
-                (fetchedData, fetchedResponse) = try await URLSession.shared.data(for: request)
-            } catch {
-                if error is CancellationError || (error as? URLError)?.code == .cancelled {
-                    return
-                }
-                if let self = self, self.trackMetadataResolveTaskID == taskID {
-                    self.appendClusterDiagnosticTag("api=err")
-                }
-                return
-            }
-
+            let embedOutcome = await Self.fetchEmbedTrackMetadata(trackId: trackId)
             guard !Task.isCancelled,
                   let self = self,
-                  self.trackMetadataResolveTaskID == taskID,
-                  let http = fetchedResponse as? HTTPURLResponse else {
+                  self.trackMetadataResolveTaskID == taskID else {
                 return
             }
 
-            guard (200...299).contains(http.statusCode) else {
-                self.appendClusterDiagnosticTag("api=\(http.statusCode)")
-                self.failedTrackResolutionTimes[uri] = Date()
-                if self.activeUnresolvedTrackState?.uri == uri {
-                    self.activeUnresolvedTrackState = nil
+            let resolved: (track: TrackInfo, durationMs: Int, artworkURL: String?)
+            let resolvedTag: String
+            if let hit = embedOutcome.result {
+                resolved = hit
+                resolvedTag = "embed=200"
+            } else {
+                let webOutcome = await Self.fetchWebAPITrackMetadata(trackId: trackId, accessToken: accessToken)
+                guard !Task.isCancelled,
+                      self.trackMetadataResolveTaskID == taskID else {
+                    return
                 }
-                if self.latestSnapshot != nil && self.latestSnapshot?.trackURI != uri {
-                    self.latestSnapshot = nil
-                    self.onSnapshotReceived?(nil)
+                if let hit = webOutcome.result {
+                    resolved = hit
+                    resolvedTag = "\(embedOutcome.tag),api=200"
+                } else {
+                    self.handleUnresolvedTrackFailure(uri: uri, tag: "\(embedOutcome.tag),\(webOutcome.tag)")
+                    return
                 }
-                return
             }
 
-            guard let json = try? JSONSerialization.jsonObject(with: fetchedData) as? [String: Any],
-                  let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !name.isEmpty else {
-                self.appendClusterDiagnosticTag("api=200_empty")
-                self.failedTrackResolutionTimes[uri] = Date()
-                if self.activeUnresolvedTrackState?.uri == uri {
-                    self.activeUnresolvedTrackState = nil
-                }
-                if self.latestSnapshot != nil && self.latestSnapshot?.trackURI != uri {
-                    self.latestSnapshot = nil
-                    self.onSnapshotReceived?(nil)
-                }
-                return
-            }
-
-            self.appendClusterDiagnosticTag("api=200")
+            self.appendClusterDiagnosticTag(resolvedTag)
             self.failedTrackResolutionTimes.removeValue(forKey: uri)
 
-            let artistList: [String]
-            if let artistsRaw = json["artists"] as? [Any] {
-                artistList = artistsRaw.compactMap { ($0 as? [String: Any])?["name"] as? String }
-                    .filter { !$0.isEmpty }
-            } else {
-                artistList = []
-            }
-            let artist = artistList.joined(separator: ", ")
-
-            let albumDict = json["album"] as? [String: Any]
-            let albumTitle = (albumDict?["name"] as? String) ?? ""
-            var artworkURL: String? = nil
-            if let imagesRaw = albumDict?["images"] as? [Any],
-               let firstImage = imagesRaw.first as? [String: Any],
-               let rawArtwork = firstImage["url"] as? String {
-                if rawArtwork.hasPrefix("https://"), let parsed = URL(string: rawArtwork), parsed.host != nil {
-                    artworkURL = rawArtwork
-                } else if rawArtwork.hasPrefix("http://") {
-                    let upgraded = "https://" + String(rawArtwork.dropFirst("http://".count))
-                    if let parsed = URL(string: upgraded), parsed.host != nil {
-                        artworkURL = upgraded
-                    }
-                }
-            }
-
-            let durationMs = (json["duration_ms"] as? Int) ?? 0
-            let trackInfo = TrackInfo(
-                title: name,
-                artist: artist,
-                album: albumTitle,
-                duration: max(0, Double(durationMs) / 1000.0),
-                artworkData: nil,
-                genre: ""
-            )
+            let trackInfo = resolved.track
+            let durationMs = resolved.durationMs
+            let artworkURL = resolved.artworkURL
 
             if self.resolvedTrackCache.count >= 100 && self.resolvedTrackCache[uri] == nil {
                 if let firstKey = self.resolvedTrackCache.keys.first {
@@ -1034,7 +976,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             let now = CACurrentMediaTime()
             let elapsedSec = max(0.0, now - latestState.capturedAt)
             let elapsedMs = latestState.isPlaying && elapsedSec.isFinite
-                ? Int64(min(elapsedSec * 1000.0, Double(Int64.max)))
+                ? Int64(min(elapsedSec * 1000.0, 86_400_000.0))
                 : 0
             let (sum, overflow) = Int64(max(0, latestState.progressMs)).addingReportingOverflow(elapsedMs)
             let rawProgressMs = overflow ? Int64.max : max(0, sum)
@@ -1053,9 +995,190 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         }
     }
 
+    private func handleUnresolvedTrackFailure(uri: String, tag: String) {
+        appendClusterDiagnosticTag(tag)
+        failedTrackResolutionTimes[uri] = Date()
+        if activeUnresolvedTrackState?.uri == uri {
+            activeUnresolvedTrackState = nil
+        }
+        if latestSnapshot != nil && latestSnapshot?.trackURI != uri {
+            latestSnapshot = nil
+            onSnapshotReceived?(nil)
+        }
+    }
+
+    private static func validatedArtworkURL(_ raw: String?) -> String? {
+        guard let raw = raw, !raw.isEmpty else { return nil }
+        if raw.hasPrefix("https://"), let parsed = URL(string: raw), parsed.host != nil {
+            return raw
+        }
+        if raw.hasPrefix("http://") {
+            let upgraded = "https://" + String(raw.dropFirst("http://".count))
+            if let parsed = URL(string: upgraded), parsed.host != nil {
+                return upgraded
+            }
+        }
+        return nil
+    }
+
+    private static func fetchEmbedTrackMetadata(
+        trackId: String
+    ) async -> (result: (track: TrackInfo, durationMs: Int, artworkURL: String?)?, tag: String) {
+        guard let url = URL(string: "https://open.spotify.com/embed/track/\(trackId)") else {
+            return (nil, "embed=badurl")
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12.0
+        request.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            return (nil, "embed=err")
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            return (nil, "embed=nohttp")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            return (nil, "embed=\(http.statusCode)")
+        }
+        guard let html = String(data: data, encoding: .utf8),
+              let parsed = parseEmbedTrackHTML(html) else {
+            return (nil, "embed=parse_fail")
+        }
+        return (parsed, "embed=200")
+    }
+
+    private static func parseEmbedTrackHTML(
+        _ html: String
+    ) -> (track: TrackInfo, durationMs: Int, artworkURL: String?)? {
+        guard let scriptStart = html.range(of: "<script id=\"__NEXT_DATA__\""),
+              let openEnd = html[scriptStart.upperBound...].range(of: ">"),
+              let scriptEnd = html[openEnd.upperBound...].range(of: "</script>") else {
+            return nil
+        }
+
+        let jsonSlice = html[openEnd.upperBound..<scriptEnd.lowerBound]
+        guard let jsonData = jsonSlice.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let props = root["props"] as? [String: Any],
+              let pageProps = props["pageProps"] as? [String: Any],
+              let state = pageProps["state"] as? [String: Any],
+              let dataObj = state["data"] as? [String: Any],
+              let entity = dataObj["entity"] as? [String: Any] else {
+            return nil
+        }
+
+        let nameCandidate = (entity["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let titleCandidate = (entity["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = nameCandidate.isEmpty ? titleCandidate : nameCandidate
+        guard !title.isEmpty else { return nil }
+
+        let artistList: [String]
+        if let artistsRaw = entity["artists"] as? [Any] {
+            artistList = artistsRaw.compactMap { ($0 as? [String: Any])?["name"] as? String }
+                .filter { !$0.isEmpty }
+        } else {
+            artistList = []
+        }
+        let artist = artistList.joined(separator: ", ")
+
+        let durationMs = (entity["duration"] as? NSNumber)?.intValue ?? 0
+
+        var artworkURL: String? = nil
+        if let visual = entity["visualIdentity"] as? [String: Any],
+           let imagesRaw = visual["image"] as? [Any] {
+            var bestWidth = -1
+            for case let img as [String: Any] in imagesRaw {
+                if let valid = validatedArtworkURL(img["url"] as? String) {
+                    let width = (img["maxWidth"] as? NSNumber)?.intValue ?? 0
+                    if width > bestWidth {
+                        bestWidth = width
+                        artworkURL = valid
+                    }
+                }
+            }
+        }
+
+        let trackInfo = TrackInfo(
+            title: title,
+            artist: artist,
+            album: "",
+            duration: max(0, Double(durationMs) / 1000.0),
+            artworkData: nil,
+            genre: ""
+        )
+        return (track: trackInfo, durationMs: durationMs, artworkURL: artworkURL)
+    }
+
+    private static func fetchWebAPITrackMetadata(
+        trackId: String,
+        accessToken: String
+    ) async -> (result: (track: TrackInfo, durationMs: Int, artworkURL: String?)?, tag: String) {
+        guard let url = URL(string: "https://api.spotify.com/v1/tracks/\(trackId)") else {
+            return (nil, "api=badurl")
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12.0
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let fetchedData: Data
+        let fetchedResponse: URLResponse
+        do {
+            (fetchedData, fetchedResponse) = try await URLSession.shared.data(for: request)
+        } catch {
+            return (nil, "api=err")
+        }
+
+        guard let http = fetchedResponse as? HTTPURLResponse else {
+            return (nil, "api=nohttp")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            return (nil, "api=\(http.statusCode)")
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: fetchedData) as? [String: Any],
+              let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else {
+            return (nil, "api=200_empty")
+        }
+
+        let artistList: [String]
+        if let artistsRaw = json["artists"] as? [Any] {
+            artistList = artistsRaw.compactMap { ($0 as? [String: Any])?["name"] as? String }
+                .filter { !$0.isEmpty }
+        } else {
+            artistList = []
+        }
+        let artist = artistList.joined(separator: ", ")
+
+        let albumDict = json["album"] as? [String: Any]
+        let albumTitle = (albumDict?["name"] as? String) ?? ""
+        var artworkURL: String? = nil
+        if let imagesRaw = albumDict?["images"] as? [Any],
+           let firstImage = imagesRaw.first as? [String: Any] {
+            artworkURL = validatedArtworkURL(firstImage["url"] as? String)
+        }
+
+        let durationMs = (json["duration_ms"] as? NSNumber)?.intValue ?? 0
+        let trackInfo = TrackInfo(
+            title: name,
+            artist: artist,
+            album: albumTitle,
+            duration: max(0, Double(durationMs) / 1000.0),
+            artworkData: nil,
+            genre: ""
+        )
+        return ((track: trackInfo, durationMs: durationMs, artworkURL: artworkURL), "api=200")
+    }
+
     private func appendClusterDiagnosticTag(_ tag: String) {
         let base: String
-        if let range = lastClusterDiagnostic.range(of: " | api=") {
+        if let range = lastClusterDiagnostic.range(of: " | ") {
             base = String(lastClusterDiagnostic[..<range.lowerBound])
         } else {
             base = lastClusterDiagnostic
