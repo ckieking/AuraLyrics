@@ -84,6 +84,9 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     private var apresolveTask: Task<Void, Never>?
     private var apresolveTaskID: UUID?
     private var inFlightArtworkURLs: Set<String> = []
+    private var activeUnresolvedTrackState: (uri: String, isPlaying: Bool, progressMs: Int, capturedAt: CFTimeInterval)?
+    private var trackMetadataResolveTask: Task<Void, Never>?
+    private var resolvedTrackCache: [String: (track: TrackInfo, artworkURL: String?)] = [:]
 
     private let artworkCache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
@@ -822,11 +825,126 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     private func applyClusterResult(_ result: SpotifyClusterParseResult) {
         switch result {
         case .idle:
+            activeUnresolvedTrackState = nil
+            trackMetadataResolveTask?.cancel()
+            trackMetadataResolveTask = nil
             playerStatusText = String(localized: "目前未在任何裝置播放音樂")
             latestSnapshot = nil
             onSnapshotReceived?(nil)
         case .snapshot(let snapshot):
+            activeUnresolvedTrackState = nil
+            trackMetadataResolveTask?.cancel()
+            trackMetadataResolveTask = nil
             applySnapshot(snapshot)
+        case .unresolvedTrack(let uri, let isPlaying, let progressMs, let capturedAt):
+            resolveUnresolvedTrack(uri: uri, isPlaying: isPlaying, progressMs: progressMs, capturedAt: capturedAt)
+        }
+    }
+
+    private func resolveUnresolvedTrack(uri: String, isPlaying: Bool, progressMs: Int, capturedAt: CFTimeInterval) {
+        if let cached = resolvedTrackCache[uri] {
+            activeUnresolvedTrackState = nil
+            trackMetadataResolveTask?.cancel()
+            trackMetadataResolveTask = nil
+            applySnapshot(SpotifyTrackSnapshot(
+                track: cached.track,
+                trackURI: uri,
+                artworkURL: cached.artworkURL,
+                isPlaying: isPlaying,
+                progressMs: progressMs,
+                capturedAt: capturedAt,
+                isAdvertisement: false
+            ))
+            return
+        }
+
+        let previousURI = activeUnresolvedTrackState?.uri
+        activeUnresolvedTrackState = (uri: uri, isPlaying: isPlaying, progressMs: progressMs, capturedAt: capturedAt)
+        if previousURI == uri && trackMetadataResolveTask != nil {
+            return
+        }
+
+        trackMetadataResolveTask?.cancel()
+        trackMetadataResolveTask = nil
+
+        let trackId = String(uri.dropFirst("spotify:track:".count))
+        guard !trackId.isEmpty,
+              trackId.range(of: #"\A[A-Za-z0-9]+\z"#, options: .regularExpression) != nil,
+              let creds = self.credentials,
+              !creds.accessToken.isEmpty,
+              let url = URL(string: "https://api.spotify.com/v1/tracks/\(trackId)") else {
+            return
+        }
+
+        let accessToken = creds.accessToken
+        trackMetadataResolveTask = Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                if self.activeUnresolvedTrackState?.uri == uri {
+                    self.trackMetadataResolveTask = nil
+                }
+            }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 12.0
+            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  !Task.isCancelled,
+                  let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else {
+                return
+            }
+
+            let artistList = (json["artists"] as? [[String: Any]])?
+                .compactMap { $0["name"] as? String }
+                .filter { !$0.isEmpty } ?? []
+            let artist = artistList.joined(separator: ", ")
+            let albumDict = json["album"] as? [String: Any]
+            let albumTitle = (albumDict?["name"] as? String) ?? ""
+            let images = albumDict?["images"] as? [[String: Any]]
+            let artworkURL = images?.first?["url"] as? String
+            let durationMs = (json["duration_ms"] as? Int) ?? 0
+            let trackInfo = TrackInfo(
+                title: name,
+                artist: artist,
+                album: albumTitle,
+                duration: max(0, Double(durationMs) / 1000.0),
+                artworkData: nil,
+                genre: ""
+            )
+
+            if self.resolvedTrackCache.count >= 100 {
+                self.resolvedTrackCache.removeAll(keepingCapacity: true)
+            }
+            self.resolvedTrackCache[uri] = (track: trackInfo, artworkURL: artworkURL)
+
+            guard self.isServiceActive,
+                  self.isLoggedIn,
+                  let latestState = self.activeUnresolvedTrackState,
+                  latestState.uri == uri else {
+                return
+            }
+            self.activeUnresolvedTrackState = nil
+
+            let now = CACurrentMediaTime()
+            let elapsedMs = latestState.isPlaying ? Int(max(0, (now - latestState.capturedAt) * 1000.0)) : 0
+            let effectiveProgress = durationMs > 0
+                ? min(durationMs, latestState.progressMs + elapsedMs)
+                : (latestState.progressMs + elapsedMs)
+
+            self.applySnapshot(SpotifyTrackSnapshot(
+                track: trackInfo,
+                trackURI: uri,
+                artworkURL: artworkURL,
+                isPlaying: latestState.isPlaying,
+                progressMs: effectiveProgress,
+                capturedAt: now,
+                isAdvertisement: false
+            ))
         }
     }
 

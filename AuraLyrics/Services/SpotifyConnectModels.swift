@@ -158,6 +158,7 @@ public enum SpotifyConnectState: Equatable, Sendable {
 /// Result of parsing a Spotify Connect cluster payload.
 public enum SpotifyClusterParseResult: Equatable, Sendable {
     case snapshot(SpotifyTrackSnapshot)
+    case unresolvedTrack(uri: String, isPlaying: Bool, progressMs: Int, capturedAt: CFTimeInterval)
     case idle
 }
 
@@ -267,11 +268,10 @@ public enum SpotifyClusterParser {
         }
 
         let trackURI = (track["uri"] as? String) ?? ""
-        let metadata = (track["metadata"] as? [String: Any]) ?? [:]
+        let metadata = normalizeMetadata(track["metadata"])
 
         let isAdURI = trackURI.hasPrefix("spotify:ad:")
-        let isAdMeta = (metadata["is_advertisement"] as? String)?.lowercased() == "true"
-            || (metadata["is_advertisement"] as? Bool) == true
+        let isAdMeta = parseBool(metadata["is_advertisement"]) == true
         if isAdURI || isAdMeta {
             return .snapshot(SpotifyTrackSnapshot(
                 track: .placeholder,
@@ -284,18 +284,14 @@ public enum SpotifyClusterParser {
             ))
         }
 
-        let title = (metadata["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !title.isEmpty else {
-            return .idle
-        }
+        let rawTitle = (metadata["title"] as? String) ?? (track["name"] as? String) ?? ""
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let artist = extractArtists(from: metadata)
-        let album = (metadata["album_title"] as? String) ?? ""
         let durationMs = parseInt64(playerState["duration"]) ?? parseInt64(metadata["duration"]) ?? 0
         let durationSec = max(0, Double(durationMs) / 1000.0)
 
-        let isPaused = (playerState["is_paused"] as? Bool) ?? false
-        let isPlayingFlag = (playerState["is_playing"] as? Bool) ?? false
+        let isPaused = parseBool(playerState["is_paused"]) ?? false
+        let isPlayingFlag = parseBool(playerState["is_playing"]) ?? false
         let isPlaying = isPlayingFlag && !isPaused
 
         let basePosMs = parseInt64(playerState["position_as_of_timestamp"])
@@ -315,6 +311,21 @@ public enum SpotifyClusterParser {
         let rawProgressMs = overflow ? Int64.max : max(0, sum)
         let clampedProgressMs = durationMs > 0 ? min(rawProgressMs, durationMs) : rawProgressMs
         let effectiveProgressMs = Int(min(clampedProgressMs, Int64(Int.max)))
+
+        guard !title.isEmpty else {
+            if trackURI.hasPrefix("spotify:track:") {
+                return .unresolvedTrack(
+                    uri: trackURI,
+                    isPlaying: isPlaying,
+                    progressMs: effectiveProgressMs,
+                    capturedAt: receivedAtCFTime
+                )
+            }
+            return .idle
+        }
+
+        let artist = extractArtists(from: metadata)
+        let album = (metadata["album_title"] as? String) ?? ""
 
         let artworkURL = resolveArtworkURL(from: metadata)
 
@@ -472,6 +483,40 @@ public enum SpotifyClusterParser {
         }
 
         return succeeded ? output : nil
+    }
+
+    /// Normalizes Connect State track metadata from either a key-value dictionary or an array of `{key, value}` entries.
+    public static func normalizeMetadata(_ raw: Any?) -> [String: Any] {
+        if let dict = raw as? [String: Any] {
+            return dict
+        }
+        if let entries = raw as? [[String: Any]] {
+            var dict: [String: Any] = [:]
+            dict.reserveCapacity(entries.count)
+            for entry in entries {
+                if let key = entry["key"] as? String, !key.isEmpty, let value = entry["value"] {
+                    dict[key] = value
+                }
+            }
+            return dict
+        }
+        return [:]
+    }
+
+    private static func parseBool(_ value: Any?) -> Bool? {
+        if let boolVal = value as? Bool { return boolVal }
+        if let intVal = value as? Int { return intVal != 0 }
+        if let strVal = value as? String {
+            switch strVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1":
+                return true
+            case "false", "0":
+                return false
+            default:
+                return nil
+            }
+        }
+        return nil
     }
 
     private static func parseInt64(_ value: Any?) -> Int64? {
