@@ -888,6 +888,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         if let lastFailed = failedTrackResolutionTimes[uri],
            Date().timeIntervalSince(lastFailed) < 30.0 {
             appendClusterDiagnosticTag("api=cooldown")
+            if latestSnapshot != nil && latestSnapshot?.trackURI != uri {
+                latestSnapshot = nil
+                onSnapshotReceived?(nil)
+            }
             return
         }
 
@@ -952,6 +956,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 if self.activeUnresolvedTrackState?.uri == uri {
                     self.activeUnresolvedTrackState = nil
                 }
+                if self.latestSnapshot != nil && self.latestSnapshot?.trackURI != uri {
+                    self.latestSnapshot = nil
+                    self.onSnapshotReceived?(nil)
+                }
                 return
             }
 
@@ -962,6 +970,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 self.failedTrackResolutionTimes[uri] = Date()
                 if self.activeUnresolvedTrackState?.uri == uri {
                     self.activeUnresolvedTrackState = nil
+                }
+                if self.latestSnapshot != nil && self.latestSnapshot?.trackURI != uri {
+                    self.latestSnapshot = nil
+                    self.onSnapshotReceived?(nil)
                 }
                 return
             }
@@ -1249,10 +1261,6 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         inFlightArtworkURLs.removeAll()
         resolvedTrackCache.removeAll()
         failedTrackResolutionTimes.removeAll()
-        trackMetadataResolveTask?.cancel()
-        trackMetadataResolveTask = nil
-        trackMetadataResolveTaskID = nil
-        activeUnresolvedTrackState = nil
 
         disconnectDealer()
         credentials = nil

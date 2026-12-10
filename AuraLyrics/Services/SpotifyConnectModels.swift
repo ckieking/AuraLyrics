@@ -192,15 +192,16 @@ public enum SpotifyClusterParser {
         case failure(String)
     }
 
-    private static func sanitizedTransferEncoding(from root: [String: Any]) -> (raw: String?, safe: String, isGzipped: Bool) {
+    private static func sanitizedTransferEncoding(from root: [String: Any]) -> (safe: String, isGzipped: Bool) {
         let headers = (root["headers"] as? [String: Any]) ?? [:]
         let rawTE = headers.first(where: { $0.key.lowercased() == "transfer-encoding" })?.value as? String
         let lower = (rawTE ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let isGzipped = lower.contains("gzip")
-        let filtered = String(lower.unicodeScalars.filter {
+        let filteredScalars = lower.unicodeScalars.filter {
             ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "," || $0 == "_" || $0 == "-"
-        }.prefix(20))
-        return (rawTE, filtered.isEmpty ? "none" : filtered, isGzipped)
+        }.prefix(20)
+        let filtered = String(String.UnicodeScalarView(filteredScalars))
+        return (filtered.isEmpty ? "none" : filtered, isGzipped)
     }
 
     private static func decodeBase64JoinedOrChunked(_ chunks: [String]) -> Data? {
