@@ -158,6 +158,7 @@ public enum SpotifyConnectState: Equatable, Sendable {
 /// Result of parsing a Spotify Connect cluster payload.
 public enum SpotifyClusterParseResult: Equatable, Sendable {
     case snapshot(SpotifyTrackSnapshot)
+    case unresolvedTrack(uri: String, isPlaying: Bool, progressMs: Int, capturedAt: CFTimeInterval)
     case idle
 }
 
@@ -186,54 +187,246 @@ public enum SpotifyClusterParser {
         return suffix.isEmpty ? nil : suffix
     }
 
+    private enum ClusterPayloadDecodeOutcome {
+        case dictionary([String: Any], te: String, payloadCount: Int)
+        case failure(String)
+    }
+
+    private static func sanitizedTransferEncoding(from root: [String: Any]) -> (safe: String, isGzipped: Bool) {
+        let headers = (root["headers"] as? [String: Any]) ?? [:]
+        let rawTE = headers.first(where: { $0.key.lowercased() == "transfer-encoding" })?.value as? String
+        let lower = (rawTE ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let isGzipped = lower.contains("gzip")
+        let filteredScalars = lower.unicodeScalars.filter {
+            ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "," || $0 == "_" || $0 == "-"
+        }.prefix(20)
+        let filtered = String(String.UnicodeScalarView(filteredScalars))
+        return (filtered.isEmpty ? "none" : filtered, isGzipped)
+    }
+
+    private static func decodeBase64JoinedOrChunked(_ chunks: [String]) -> Data? {
+        let joined = chunks.count == 1 ? chunks[0] : chunks.joined()
+        if let direct = Data(base64Encoded: joined, options: .ignoreUnknownCharacters), !direct.isEmpty {
+            return direct
+        }
+        guard chunks.count > 1 else { return nil }
+        var combined = Data()
+        for chunk in chunks where !chunk.isEmpty {
+            guard let part = Data(base64Encoded: chunk, options: .ignoreUnknownCharacters) else {
+                return nil
+            }
+            combined.append(part)
+        }
+        return combined.isEmpty ? nil : combined
+    }
+
+    private static func decodeClusterPayload(from root: [String: Any]) -> ClusterPayloadDecodeOutcome {
+        let teInfo = sanitizedTransferEncoding(from: root)
+
+        guard let payloads = root["payloads"] as? [Any], let firstPayload = payloads.first else {
+            return .failure("no_payloads te=\(teInfo.safe)")
+        }
+
+        if let dictPayload = firstPayload as? [String: Any] {
+            return .dictionary(dictPayload, te: teInfo.safe, payloadCount: payloads.count)
+        }
+
+        let strChunks: [String]
+        if let typed = payloads as? [String], !typed.isEmpty {
+            strChunks = typed
+        } else if let firstStr = firstPayload as? String {
+            strChunks = [firstStr]
+        } else {
+            return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=other")
+        }
+
+        let joined = strChunks.count == 1 ? strChunks[0] : strChunks.joined()
+        guard !joined.isEmpty else {
+            return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=empty")
+        }
+
+        if teInfo.isGzipped {
+            guard let rawBytes = decodeBase64JoinedOrChunked(strChunks) else {
+                return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=str b64=fail")
+            }
+            guard let gunzipped = decompressGzip(rawBytes) else {
+                return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=str gz=fail")
+            }
+            if let dict = (try? JSONSerialization.jsonObject(with: gunzipped)) as? [String: Any] {
+                return .dictionary(dict, te: teInfo.safe, payloadCount: payloads.count)
+            }
+            return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=str gz_json=fail")
+        }
+
+        if let directData = joined.data(using: .utf8),
+           let dict = (try? JSONSerialization.jsonObject(with: directData)) as? [String: Any] {
+            return .dictionary(dict, te: teInfo.safe, payloadCount: payloads.count)
+        }
+
+        if strChunks.count > 1 {
+            for chunk in strChunks.reversed() where !chunk.isEmpty {
+                if let chunkData = chunk.data(using: .utf8),
+                   let dict = (try? JSONSerialization.jsonObject(with: chunkData)) as? [String: Any] {
+                    return .dictionary(dict, te: teInfo.safe, payloadCount: payloads.count)
+                }
+            }
+        }
+
+        let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+            return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=str utf8_json=fail")
+        }
+
+        if let decodedData = decodeBase64JoinedOrChunked(strChunks) {
+            if let gunzipped = decompressGzip(decodedData) {
+                if let dict = (try? JSONSerialization.jsonObject(with: gunzipped)) as? [String: Any] {
+                    return .dictionary(dict, te: teInfo.safe, payloadCount: payloads.count)
+                }
+                return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=str b64_gz_json=fail")
+            }
+            if let dict = (try? JSONSerialization.jsonObject(with: decodedData)) as? [String: Any] {
+                return .dictionary(dict, te: teInfo.safe, payloadCount: payloads.count)
+            }
+            return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=str b64_json=fail")
+        }
+
+        return .failure("te=\(teInfo.safe) n=\(payloads.count) ptype=str utf8_json=fail")
+    }
+
+    /// Parses a Dealer WebSocket text message once, returning both the cluster parse result and a non-sensitive diagnostic summary.
+    public static func parseDealerMessageWithDiagnostic(
+        _ text: String,
+        receivedAtCFTime: CFTimeInterval,
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> (result: SpotifyClusterParseResult?, diagnostic: String?) {
+        guard let data = text.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let uri = root["uri"] as? String,
+              uri.hasPrefix("hm://connect-state/v1/cluster") else {
+            return (nil, nil)
+        }
+
+        switch decodeClusterPayload(from: root) {
+        case .dictionary(let dict, let te, let payloadCount):
+            let parsed = parseClusterObject(dict, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
+            let diag = diagnoseClusterObject(dict, parsedResult: parsed, source: "WS", prefix: "te=\(te) n=\(payloadCount)")
+            return (parsed, diag)
+        case .failure(let reason):
+            return (nil, "WS \(reason)")
+        }
+    }
+
+    /// Parses a raw cluster JSON response once, returning both the cluster parse result and a non-sensitive diagnostic summary.
+    public static func parseClusterJSONDataWithDiagnostic(
+        _ data: Data,
+        source: String,
+        receivedAtCFTime: CFTimeInterval,
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> (result: SpotifyClusterParseResult?, diagnostic: String) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (nil, "\(source) json=invalid len=\(data.count)")
+        }
+        let parsed = parseClusterObject(root, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
+        let diag = diagnoseClusterObject(root, parsedResult: parsed, source: source)
+        return (parsed, diag)
+    }
+
+    private static func diagnoseClusterObject(
+        _ root: [String: Any],
+        parsedResult: SpotifyClusterParseResult?,
+        source: String,
+        prefix: String = ""
+    ) -> String {
+        let clusterObj = (root["cluster"] as? [String: Any]) ?? root
+        let hasActiveDevice = !((clusterObj["active_device_id"] as? String) ?? "").isEmpty
+        let devCount = (clusterObj["devices"] as? [String: Any])?.count ?? 0
+        let playerState = clusterObj["player_state"] as? [String: Any]
+
+        let psSummary: String
+        if let playerState = playerState {
+            let psKeys = playerState.keys.sorted().prefix(6).joined(separator: ",")
+            psSummary = "yes(\(playerState.count):\(psKeys))"
+        } else {
+            let clusterKeys = clusterObj.keys.sorted().prefix(6).joined(separator: ",")
+            psSummary = "nil(ck:\(clusterKeys))"
+        }
+
+        let playStr = parseBool(playerState?["is_playing"]).map { $0 ? "T" : "F" } ?? "nil"
+        let pauseStr = parseBool(playerState?["is_paused"]).map { $0 ? "T" : "F" } ?? "nil"
+
+        let track = playerState?["track"] as? [String: Any]
+        let trkSummary = track != nil ? "yes" : (playerState?["track"] != nil ? "other" : "no")
+
+        let trackURI = (track?["uri"] as? String) ?? ""
+        let uriPrefix: String
+        if trackURI.isEmpty {
+            uriPrefix = "empty"
+        } else if trackURI.hasPrefix("spotify:track:") {
+            uriPrefix = "spotify:track:"
+        } else if trackURI.hasPrefix("spotify:ad:") {
+            uriPrefix = "spotify:ad:"
+        } else if trackURI.hasPrefix("spotify:episode:") {
+            uriPrefix = "spotify:episode:"
+        } else if trackURI.hasPrefix("spotify:local:") {
+            uriPrefix = "spotify:local:"
+        } else {
+            uriPrefix = "other"
+        }
+
+        let rawMeta = track?["metadata"]
+        let metaShape: String
+        if let d = rawMeta as? [String: Any] {
+            metaShape = "dict(\(d.count))"
+        } else if let a = rawMeta as? [Any] {
+            metaShape = "arr(\(a.count))"
+        } else if rawMeta == nil {
+            metaShape = "nil"
+        } else {
+            metaShape = "other"
+        }
+        let metaKeyList = normalizeMetadata(rawMeta).keys.sorted().prefix(6).joined(separator: ",")
+        let metaDesc = metaKeyList.isEmpty ? metaShape : "\(metaShape)[\(metaKeyList)]"
+
+        let resDesc: String
+        switch parsedResult {
+        case .snapshot(let snap):
+            resDesc = snap.isAdvertisement ? "ad" : "snap"
+        case .unresolvedTrack:
+            resDesc = "unres"
+        case .idle:
+            if playerState == nil {
+                resDesc = "idle(no_ps)"
+            } else if track == nil {
+                resDesc = "idle(no_trk)"
+            } else {
+                resDesc = "idle(no_title)"
+            }
+        case nil:
+            resDesc = "nil"
+        }
+
+        var parts = [source]
+        if !prefix.isEmpty {
+            parts.append(prefix)
+        }
+        parts.append("active=\(hasActiveDevice ? "yes" : "no")")
+        parts.append("devs=\(devCount)")
+        parts.append("ps=\(psSummary)")
+        parts.append("play=\(playStr)/\(pauseStr)")
+        parts.append("trk=\(trkSummary)")
+        parts.append("uri=\(uriPrefix)")
+        parts.append("meta=\(metaDesc)")
+        parts.append("res=\(resDesc)")
+        return parts.joined(separator: " ")
+    }
+
     /// Parses a Dealer WebSocket text message and returns a cluster parse result if it carries a cluster update.
     public static func parseDealerMessage(
         _ text: String,
         receivedAtCFTime: CFTimeInterval,
         nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) -> SpotifyClusterParseResult? {
-        guard let data = text.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        guard let uri = root["uri"] as? String,
-              uri.hasPrefix("hm://connect-state/v1/cluster") else {
-            return nil
-        }
-
-        let headers = (root["headers"] as? [String: Any]) ?? [:]
-        let transferEncoding = headers.first(where: { $0.key.lowercased() == "transfer-encoding" })?.value as? String
-        let isGzipped = transferEncoding?.lowercased().contains("gzip") ?? false
-
-        guard let payloads = root["payloads"] as? [Any], let firstPayload = payloads.first else {
-            return nil
-        }
-
-        if let dictPayload = firstPayload as? [String: Any] {
-            return parseClusterObject(dictPayload, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
-        }
-
-        if let strPayload = firstPayload as? String {
-            if isGzipped {
-                if let rawBytes = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters),
-                   let gunzipped = decompressGzip(rawBytes) {
-                    return parseClusterJSONData(gunzipped, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
-                }
-                return nil
-            }
-            if let directData = strPayload.data(using: .utf8),
-               let result = parseClusterJSONData(directData, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs) {
-                return result
-            }
-            if let decodedData = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters) {
-                if let gunzipped = decompressGzip(decodedData) {
-                    return parseClusterJSONData(gunzipped, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
-                }
-                return parseClusterJSONData(decodedData, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
-            }
-        }
-
-        return nil
+        parseDealerMessageWithDiagnostic(text, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs).result
     }
 
     /// Parses raw JSON data returned by `PUT /connect-state/v1/devices/hobs_*` or a decoded cluster payload.
@@ -242,10 +435,7 @@ public enum SpotifyClusterParser {
         receivedAtCFTime: CFTimeInterval,
         nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) -> SpotifyClusterParseResult? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        return parseClusterObject(root, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
+        parseClusterJSONDataWithDiagnostic(data, source: "PUT", receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs).result
     }
 
     /// Parses a cluster dictionary (supporting either top-level `player_state` or nested `cluster.player_state`).
@@ -267,11 +457,10 @@ public enum SpotifyClusterParser {
         }
 
         let trackURI = (track["uri"] as? String) ?? ""
-        let metadata = (track["metadata"] as? [String: Any]) ?? [:]
+        let metadata = normalizeMetadata(track["metadata"])
 
         let isAdURI = trackURI.hasPrefix("spotify:ad:")
-        let isAdMeta = (metadata["is_advertisement"] as? String)?.lowercased() == "true"
-            || (metadata["is_advertisement"] as? Bool) == true
+        let isAdMeta = parseBool(metadata["is_advertisement"]) == true
         if isAdURI || isAdMeta {
             return .snapshot(SpotifyTrackSnapshot(
                 track: .placeholder,
@@ -284,18 +473,15 @@ public enum SpotifyClusterParser {
             ))
         }
 
-        let title = (metadata["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !title.isEmpty else {
-            return .idle
-        }
+        let metaTitle = (metadata["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallbackName = (track["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = metaTitle.isEmpty ? fallbackName : metaTitle
 
-        let artist = extractArtists(from: metadata)
-        let album = (metadata["album_title"] as? String) ?? ""
         let durationMs = parseInt64(playerState["duration"]) ?? parseInt64(metadata["duration"]) ?? 0
         let durationSec = max(0, Double(durationMs) / 1000.0)
 
-        let isPaused = (playerState["is_paused"] as? Bool) ?? false
-        let isPlayingFlag = (playerState["is_playing"] as? Bool) ?? false
+        let isPaused = parseBool(playerState["is_paused"]) ?? false
+        let isPlayingFlag = parseBool(playerState["is_playing"]) ?? false
         let isPlaying = isPlayingFlag && !isPaused
 
         let basePosMs = parseInt64(playerState["position_as_of_timestamp"])
@@ -315,6 +501,21 @@ public enum SpotifyClusterParser {
         let rawProgressMs = overflow ? Int64.max : max(0, sum)
         let clampedProgressMs = durationMs > 0 ? min(rawProgressMs, durationMs) : rawProgressMs
         let effectiveProgressMs = Int(min(clampedProgressMs, Int64(Int.max)))
+
+        guard !title.isEmpty else {
+            if trackURI.hasPrefix("spotify:track:") {
+                return .unresolvedTrack(
+                    uri: trackURI,
+                    isPlaying: isPlaying,
+                    progressMs: effectiveProgressMs,
+                    capturedAt: receivedAtCFTime
+                )
+            }
+            return .idle
+        }
+
+        let artist = extractArtists(from: metadata)
+        let album = (metadata["album_title"] as? String) ?? ""
 
         let artworkURL = resolveArtworkURL(from: metadata)
 
@@ -472,6 +673,57 @@ public enum SpotifyClusterParser {
         }
 
         return succeeded ? output : nil
+    }
+
+    /// Normalizes Connect State track metadata from either a key-value dictionary or an array of `{key, value}` entries.
+    public static func normalizeMetadata(_ raw: Any?) -> [String: Any] {
+        if let dict = raw as? [String: Any] {
+            return dict.filter { !($0.value is NSNull) }
+        }
+        if let entries = raw as? [Any] {
+            var dict: [String: Any] = [:]
+            dict.reserveCapacity(entries.count)
+            for case let entry as [String: Any] in entries {
+                if let key = entry["key"] as? String,
+                   !key.isEmpty,
+                   let value = entry["value"],
+                   !(value is NSNull) {
+                    dict[key] = value
+                }
+            }
+            return dict
+        }
+        return [:]
+    }
+
+    private static func parseBool(_ value: Any?) -> Bool? {
+        if let boolVal = value as? Bool { return boolVal }
+        if let intVal = value as? Int {
+            if intVal == 1 { return true }
+            if intVal == 0 { return false }
+            return nil
+        }
+        if let int64Val = value as? Int64 {
+            if int64Val == 1 { return true }
+            if int64Val == 0 { return false }
+            return nil
+        }
+        if let doubleVal = value as? Double, doubleVal.isFinite {
+            if doubleVal == 1.0 { return true }
+            if doubleVal == 0.0 { return false }
+            return nil
+        }
+        if let strVal = value as? String {
+            switch strVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1":
+                return true
+            case "false", "0":
+                return false
+            default:
+                return nil
+            }
+        }
+        return nil
     }
 
     private static func parseInt64(_ value: Any?) -> Int64? {
