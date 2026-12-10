@@ -86,7 +86,9 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     private var inFlightArtworkURLs: Set<String> = []
     private var activeUnresolvedTrackState: (uri: String, isPlaying: Bool, progressMs: Int, capturedAt: CFTimeInterval)?
     private var trackMetadataResolveTask: Task<Void, Never>?
+    private var trackMetadataResolveTaskID: UUID?
     private var resolvedTrackCache: [String: (track: TrackInfo, artworkURL: String?)] = [:]
+    private var failedTrackResolutionTimes: [String: Date] = [:]
 
     private let artworkCache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
@@ -197,6 +199,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         apresolveTask?.cancel()
         apresolveTask = nil
         apresolveTaskID = nil
+        trackMetadataResolveTask?.cancel()
+        trackMetadataResolveTask = nil
+        trackMetadataResolveTaskID = nil
+        activeUnresolvedTrackState = nil
         connectTask?.cancel()
         connectTask = nil
         connectTaskID = nil
@@ -540,6 +546,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         pingTask = nil
         receiveTask?.cancel()
         receiveTask = nil
+        trackMetadataResolveTask?.cancel()
+        trackMetadataResolveTask = nil
+        trackMetadataResolveTaskID = nil
+        activeUnresolvedTrackState = nil
         activeConnectionId = nil
 
         webSocketTask?.cancel(with: .normalClosure, reason: nil)
@@ -828,6 +838,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             activeUnresolvedTrackState = nil
             trackMetadataResolveTask?.cancel()
             trackMetadataResolveTask = nil
+            trackMetadataResolveTaskID = nil
             playerStatusText = String(localized: "目前未在任何裝置播放音樂")
             latestSnapshot = nil
             onSnapshotReceived?(nil)
@@ -835,6 +846,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             activeUnresolvedTrackState = nil
             trackMetadataResolveTask?.cancel()
             trackMetadataResolveTask = nil
+            trackMetadataResolveTaskID = nil
             applySnapshot(snapshot)
         case .unresolvedTrack(let uri, let isPlaying, let progressMs, let capturedAt):
             resolveUnresolvedTrack(uri: uri, isPlaying: isPlaying, progressMs: progressMs, capturedAt: capturedAt)
@@ -846,6 +858,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             activeUnresolvedTrackState = nil
             trackMetadataResolveTask?.cancel()
             trackMetadataResolveTask = nil
+            trackMetadataResolveTaskID = nil
             applySnapshot(SpotifyTrackSnapshot(
                 track: cached.track,
                 trackURI: uri,
@@ -858,6 +871,25 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             return
         }
 
+        guard uri.hasPrefix("spotify:track:") else {
+            return
+        }
+
+        if let lastFailed = failedTrackResolutionTimes[uri],
+           Date().timeIntervalSince(lastFailed) < 30.0 {
+            return
+        }
+
+        let trackId = String(uri.dropFirst("spotify:track:".count))
+        guard !trackId.isEmpty,
+              trackId.count <= 64,
+              trackId.range(of: #"\A[A-Za-z0-9]+\z"#, options: .regularExpression) != nil,
+              let creds = self.credentials,
+              !creds.accessToken.isEmpty,
+              let url = URL(string: "https://api.spotify.com/v1/tracks/\(trackId)") else {
+            return
+        }
+
         let previousURI = activeUnresolvedTrackState?.uri
         activeUnresolvedTrackState = (uri: uri, isPlaying: isPlaying, progressMs: progressMs, capturedAt: capturedAt)
         if previousURI == uri && trackMetadataResolveTask != nil {
@@ -866,22 +898,15 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
         trackMetadataResolveTask?.cancel()
         trackMetadataResolveTask = nil
-
-        let trackId = String(uri.dropFirst("spotify:track:".count))
-        guard !trackId.isEmpty,
-              trackId.range(of: #"\A[A-Za-z0-9]+\z"#, options: .regularExpression) != nil,
-              let creds = self.credentials,
-              !creds.accessToken.isEmpty,
-              let url = URL(string: "https://api.spotify.com/v1/tracks/\(trackId)") else {
-            return
-        }
+        let taskID = UUID()
+        trackMetadataResolveTaskID = taskID
 
         let accessToken = creds.accessToken
-        trackMetadataResolveTask = Task { [weak self] in
-            guard let self = self else { return }
+        trackMetadataResolveTask = Task { @MainActor [weak self] in
             defer {
-                if self.activeUnresolvedTrackState?.uri == uri {
-                    self.trackMetadataResolveTask = nil
+                if self?.trackMetadataResolveTaskID == taskID {
+                    self?.trackMetadataResolveTask = nil
+                    self?.trackMetadataResolveTaskID = nil
                 }
             }
             var request = URLRequest(url: url)
@@ -891,22 +916,50 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
             guard let (data, response) = try? await URLSession.shared.data(for: request),
                   !Task.isCancelled,
-                  let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !name.isEmpty else {
+                  let self = self,
+                  self.trackMetadataResolveTaskID == taskID,
+                  let http = response as? HTTPURLResponse else {
                 return
             }
 
-            let artistList = (json["artists"] as? [[String: Any]])?
-                .compactMap { $0["name"] as? String }
-                .filter { !$0.isEmpty } ?? []
+            guard (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else {
+                self.failedTrackResolutionTimes[uri] = Date()
+                if self.activeUnresolvedTrackState?.uri == uri {
+                    self.activeUnresolvedTrackState = nil
+                }
+                return
+            }
+
+            self.failedTrackResolutionTimes.removeValue(forKey: uri)
+
+            let artistList: [String]
+            if let artistsRaw = json["artists"] as? [Any] {
+                artistList = artistsRaw.compactMap { ($0 as? [String: Any])?["name"] as? String }
+                    .filter { !$0.isEmpty }
+            } else {
+                artistList = []
+            }
             let artist = artistList.joined(separator: ", ")
+
             let albumDict = json["album"] as? [String: Any]
             let albumTitle = (albumDict?["name"] as? String) ?? ""
-            let images = albumDict?["images"] as? [[String: Any]]
-            let artworkURL = images?.first?["url"] as? String
+            var artworkURL: String? = nil
+            if let imagesRaw = albumDict?["images"] as? [Any],
+               let firstImage = imagesRaw.first as? [String: Any],
+               let rawArtwork = firstImage["url"] as? String {
+                if rawArtwork.hasPrefix("https://"), let parsed = URL(string: rawArtwork), parsed.host != nil {
+                    artworkURL = rawArtwork
+                } else if rawArtwork.hasPrefix("http://") {
+                    let upgraded = "https://" + String(rawArtwork.dropFirst("http://".count))
+                    if let parsed = URL(string: upgraded), parsed.host != nil {
+                        artworkURL = upgraded
+                    }
+                }
+            }
+
             let durationMs = (json["duration_ms"] as? Int) ?? 0
             let trackInfo = TrackInfo(
                 title: name,
@@ -917,8 +970,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 genre: ""
             )
 
-            if self.resolvedTrackCache.count >= 100 {
-                self.resolvedTrackCache.removeAll(keepingCapacity: true)
+            if self.resolvedTrackCache.count >= 100 && self.resolvedTrackCache[uri] == nil {
+                if let firstKey = self.resolvedTrackCache.keys.first {
+                    self.resolvedTrackCache.removeValue(forKey: firstKey)
+                }
             }
             self.resolvedTrackCache[uri] = (track: trackInfo, artworkURL: artworkURL)
 
@@ -931,10 +986,14 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             self.activeUnresolvedTrackState = nil
 
             let now = CACurrentMediaTime()
-            let elapsedMs = latestState.isPlaying ? Int(max(0, (now - latestState.capturedAt) * 1000.0)) : 0
-            let effectiveProgress = durationMs > 0
-                ? min(durationMs, latestState.progressMs + elapsedMs)
-                : (latestState.progressMs + elapsedMs)
+            let elapsedSec = max(0.0, now - latestState.capturedAt)
+            let elapsedMs = latestState.isPlaying && elapsedSec.isFinite
+                ? Int64(min(elapsedSec * 1000.0, Double(Int64.max)))
+                : 0
+            let (sum, overflow) = Int64(max(0, latestState.progressMs)).addingReportingOverflow(elapsedMs)
+            let rawProgressMs = overflow ? Int64.max : max(0, sum)
+            let clampedProgressMs = durationMs > 0 ? min(rawProgressMs, Int64(durationMs)) : rawProgressMs
+            let effectiveProgress = Int(min(clampedProgressMs, Int64(Int.max)))
 
             self.applySnapshot(SpotifyTrackSnapshot(
                 track: trackInfo,
@@ -1132,6 +1191,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         apresolveTask?.cancel()
         apresolveTask = nil
         apresolveTaskID = nil
+        trackMetadataResolveTask?.cancel()
+        trackMetadataResolveTask = nil
+        trackMetadataResolveTaskID = nil
+        activeUnresolvedTrackState = nil
         connectTask?.cancel()
         connectTask = nil
         connectTaskID = nil
@@ -1140,6 +1203,12 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         authRetryCount = 0
         hasReceivedMessageOnCurrentSocket = false
         inFlightArtworkURLs.removeAll()
+        resolvedTrackCache.removeAll()
+        failedTrackResolutionTimes.removeAll()
+        trackMetadataResolveTask?.cancel()
+        trackMetadataResolveTask = nil
+        trackMetadataResolveTaskID = nil
+        activeUnresolvedTrackState = nil
 
         disconnectDealer()
         credentials = nil

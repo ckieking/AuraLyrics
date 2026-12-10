@@ -284,8 +284,9 @@ public enum SpotifyClusterParser {
             ))
         }
 
-        let rawTitle = (metadata["title"] as? String) ?? (track["name"] as? String) ?? ""
-        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let metaTitle = (metadata["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallbackName = (track["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = metaTitle.isEmpty ? fallbackName : metaTitle
 
         let durationMs = parseInt64(playerState["duration"]) ?? parseInt64(metadata["duration"]) ?? 0
         let durationSec = max(0, Double(durationMs) / 1000.0)
@@ -488,13 +489,16 @@ public enum SpotifyClusterParser {
     /// Normalizes Connect State track metadata from either a key-value dictionary or an array of `{key, value}` entries.
     public static func normalizeMetadata(_ raw: Any?) -> [String: Any] {
         if let dict = raw as? [String: Any] {
-            return dict
+            return dict.filter { !($0.value is NSNull) }
         }
-        if let entries = raw as? [[String: Any]] {
+        if let entries = raw as? [Any] {
             var dict: [String: Any] = [:]
             dict.reserveCapacity(entries.count)
-            for entry in entries {
-                if let key = entry["key"] as? String, !key.isEmpty, let value = entry["value"] {
+            for case let entry as [String: Any] in entries {
+                if let key = entry["key"] as? String,
+                   !key.isEmpty,
+                   let value = entry["value"],
+                   !(value is NSNull) {
                     dict[key] = value
                 }
             }
@@ -505,7 +509,21 @@ public enum SpotifyClusterParser {
 
     private static func parseBool(_ value: Any?) -> Bool? {
         if let boolVal = value as? Bool { return boolVal }
-        if let intVal = value as? Int { return intVal != 0 }
+        if let intVal = value as? Int {
+            if intVal == 1 { return true }
+            if intVal == 0 { return false }
+            return nil
+        }
+        if let int64Val = value as? Int64 {
+            if int64Val == 1 { return true }
+            if int64Val == 0 { return false }
+            return nil
+        }
+        if let doubleVal = value as? Double, doubleVal.isFinite {
+            if doubleVal == 1.0 { return true }
+            if doubleVal == 0.0 { return false }
+            return nil
+        }
         if let strVal = value as? String {
             switch strVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "true", "1":
