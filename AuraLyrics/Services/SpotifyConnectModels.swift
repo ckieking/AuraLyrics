@@ -187,6 +187,181 @@ public enum SpotifyClusterParser {
         return suffix.isEmpty ? nil : suffix
     }
 
+    private enum ClusterPayloadDecodeOutcome {
+        case dictionary([String: Any])
+        case failure(String)
+    }
+
+    private static func decodeClusterPayload(from root: [String: Any]) -> ClusterPayloadDecodeOutcome {
+        let headers = (root["headers"] as? [String: Any]) ?? [:]
+        let transferEncoding = headers.first(where: { $0.key.lowercased() == "transfer-encoding" })?.value as? String
+        let isGzipped = transferEncoding?.lowercased().contains("gzip") ?? false
+
+        guard let payloads = root["payloads"] as? [Any], let firstPayload = payloads.first else {
+            return .failure("no_payloads te=\(transferEncoding ?? "none")")
+        }
+
+        if let dictPayload = firstPayload as? [String: Any] {
+            return .dictionary(dictPayload)
+        }
+
+        let strPayload: String?
+        if let strPayloads = payloads as? [String], !strPayloads.isEmpty {
+            strPayload = strPayloads.count == 1 ? strPayloads[0] : strPayloads.joined()
+        } else {
+            strPayload = firstPayload as? String
+        }
+
+        if let strPayload = strPayload {
+            if isGzipped {
+                guard let rawBytes = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters) else {
+                    return .failure("te=\(transferEncoding ?? "gzip") n=\(payloads.count) ptype=str b64=fail")
+                }
+                guard let gunzipped = decompressGzip(rawBytes) else {
+                    return .failure("te=\(transferEncoding ?? "gzip") n=\(payloads.count) ptype=str gz=fail")
+                }
+                if let dict = (try? JSONSerialization.jsonObject(with: gunzipped)) as? [String: Any] {
+                    return .dictionary(dict)
+                }
+                return .failure("te=\(transferEncoding ?? "gzip") n=\(payloads.count) ptype=str gz_json=fail")
+            }
+
+            if let directData = strPayload.data(using: .utf8),
+               let dict = (try? JSONSerialization.jsonObject(with: directData)) as? [String: Any] {
+                return .dictionary(dict)
+            }
+            if let decodedData = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters) {
+                if let gunzipped = decompressGzip(decodedData) {
+                    if let dict = (try? JSONSerialization.jsonObject(with: gunzipped)) as? [String: Any] {
+                        return .dictionary(dict)
+                    }
+                    return .failure("te=\(transferEncoding ?? "none") n=\(payloads.count) ptype=str b64_gz_json=fail")
+                }
+                if let dict = (try? JSONSerialization.jsonObject(with: decodedData)) as? [String: Any] {
+                    return .dictionary(dict)
+                }
+                return .failure("te=\(transferEncoding ?? "none") n=\(payloads.count) ptype=str b64_json=fail")
+            }
+            return .failure("te=\(transferEncoding ?? "none") n=\(payloads.count) ptype=str utf8_json=fail")
+        }
+
+        return .failure("te=\(transferEncoding ?? "none") n=\(payloads.count) ptype=other")
+    }
+
+    /// Produces a non-sensitive structural diagnostic summary for Dealer Connect State WebSocket messages.
+    public static func diagnoseDealerMessage(_ text: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let uri = root["uri"] as? String,
+              uri.hasPrefix("hm://connect-state/") else {
+            return nil
+        }
+
+        let safeURI = uri.hasPrefix("hm://connect-state/v1/cluster") ? "cluster" : "connect-other"
+        let headers = (root["headers"] as? [String: Any]) ?? [:]
+        let te = (headers.first(where: { $0.key.lowercased() == "transfer-encoding" })?.value as? String) ?? "none"
+        let payloadCount = (root["payloads"] as? [Any])?.count ?? 0
+
+        switch decodeClusterPayload(from: root) {
+        case .dictionary(let dict):
+            return diagnoseClusterObject(dict, source: "WS", prefix: "uri=\(safeURI) te=\(te) n=\(payloadCount)")
+        case .failure(let reason):
+            return "WS uri=\(safeURI) \(reason)"
+        }
+    }
+
+    /// Produces a non-sensitive structural diagnostic summary for a raw JSON cluster response.
+    public static func diagnoseClusterJSONData(_ data: Data, source: String) -> String {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return "\(source) json=invalid len=\(data.count)"
+        }
+        return diagnoseClusterObject(root, source: source)
+    }
+
+    private static func diagnoseClusterObject(_ root: [String: Any], source: String, prefix: String = "") -> String {
+        let clusterObj = (root["cluster"] as? [String: Any]) ?? root
+        let hasActiveDevice = !((clusterObj["active_device_id"] as? String) ?? "").isEmpty
+        let devCount = (clusterObj["devices"] as? [String: Any])?.count ?? 0
+        let playerState = clusterObj["player_state"] as? [String: Any]
+
+        let psSummary: String
+        if let playerState = playerState {
+            let psKeys = playerState.keys.sorted().prefix(6).joined(separator: ",")
+            psSummary = "yes(\(playerState.count):\(psKeys))"
+        } else {
+            let clusterKeys = clusterObj.keys.sorted().prefix(6).joined(separator: ",")
+            psSummary = "nil(ck:\(clusterKeys))"
+        }
+
+        let playStr = parseBool(playerState?["is_playing"]).map { $0 ? "T" : "F" } ?? "nil"
+        let pauseStr = parseBool(playerState?["is_paused"]).map { $0 ? "T" : "F" } ?? "nil"
+
+        let track = playerState?["track"] as? [String: Any]
+        let trkSummary = track != nil ? "yes" : (playerState?["track"] != nil ? "other" : "no")
+
+        let trackURI = (track?["uri"] as? String) ?? ""
+        let uriPrefix: String
+        if trackURI.isEmpty {
+            uriPrefix = "empty"
+        } else if trackURI.hasPrefix("spotify:track:") {
+            uriPrefix = "spotify:track:"
+        } else if trackURI.hasPrefix("spotify:ad:") {
+            uriPrefix = "spotify:ad:"
+        } else if trackURI.hasPrefix("spotify:episode:") {
+            uriPrefix = "spotify:episode:"
+        } else if trackURI.hasPrefix("spotify:local:") {
+            uriPrefix = "spotify:local:"
+        } else {
+            uriPrefix = "other"
+        }
+
+        let rawMeta = track?["metadata"]
+        let metaShape: String
+        if let d = rawMeta as? [String: Any] {
+            metaShape = "dict(\(d.count))"
+        } else if let a = rawMeta as? [Any] {
+            metaShape = "arr(\(a.count))"
+        } else if rawMeta == nil {
+            metaShape = "nil"
+        } else {
+            metaShape = "other"
+        }
+        let metaKeyList = normalizeMetadata(rawMeta).keys.sorted().prefix(6).joined(separator: ",")
+        let metaDesc = metaKeyList.isEmpty ? metaShape : "\(metaShape)[\(metaKeyList)]"
+
+        let resDesc: String
+        switch parseClusterObject(root, receivedAtCFTime: 0, nowEpochMs: 0) {
+        case .snapshot(let snap):
+            resDesc = snap.isAdvertisement ? "ad" : "snap"
+        case .unresolvedTrack:
+            resDesc = "unres"
+        case .idle:
+            if playerState == nil {
+                resDesc = "idle(no_ps)"
+            } else if track == nil {
+                resDesc = "idle(no_trk)"
+            } else {
+                resDesc = "idle(no_title)"
+            }
+        case nil:
+            resDesc = "nil"
+        }
+
+        var parts = [source]
+        if !prefix.isEmpty {
+            parts.append(prefix)
+        }
+        parts.append("active=\(hasActiveDevice ? "yes" : "no")")
+        parts.append("devs=\(devCount)")
+        parts.append("ps=\(psSummary)")
+        parts.append("play=\(playStr)/\(pauseStr)")
+        parts.append("trk=\(trkSummary)")
+        parts.append("uri=\(uriPrefix)")
+        parts.append("meta=\(metaDesc)")
+        parts.append("res=\(resDesc)")
+        return parts.joined(separator: " ")
+    }
+
     /// Parses a Dealer WebSocket text message and returns a cluster parse result if it carries a cluster update.
     public static func parseDealerMessage(
         _ text: String,
@@ -202,39 +377,12 @@ public enum SpotifyClusterParser {
             return nil
         }
 
-        let headers = (root["headers"] as? [String: Any]) ?? [:]
-        let transferEncoding = headers.first(where: { $0.key.lowercased() == "transfer-encoding" })?.value as? String
-        let isGzipped = transferEncoding?.lowercased().contains("gzip") ?? false
-
-        guard let payloads = root["payloads"] as? [Any], let firstPayload = payloads.first else {
+        switch decodeClusterPayload(from: root) {
+        case .dictionary(let dict):
+            return parseClusterObject(dict, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
+        case .failure:
             return nil
         }
-
-        if let dictPayload = firstPayload as? [String: Any] {
-            return parseClusterObject(dictPayload, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
-        }
-
-        if let strPayload = firstPayload as? String {
-            if isGzipped {
-                if let rawBytes = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters),
-                   let gunzipped = decompressGzip(rawBytes) {
-                    return parseClusterJSONData(gunzipped, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
-                }
-                return nil
-            }
-            if let directData = strPayload.data(using: .utf8),
-               let result = parseClusterJSONData(directData, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs) {
-                return result
-            }
-            if let decodedData = Data(base64Encoded: strPayload, options: .ignoreUnknownCharacters) {
-                if let gunzipped = decompressGzip(decodedData) {
-                    return parseClusterJSONData(gunzipped, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
-                }
-                return parseClusterJSONData(decodedData, receivedAtCFTime: receivedAtCFTime, nowEpochMs: nowEpochMs)
-            }
-        }
-
-        return nil
     }
 
     /// Parses raw JSON data returned by `PUT /connect-state/v1/devices/hobs_*` or a decoded cluster payload.

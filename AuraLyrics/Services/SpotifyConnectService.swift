@@ -23,6 +23,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
     @Published public private(set) var latestSnapshot: SpotifyTrackSnapshot? = nil
     @Published public private(set) var isLogoutCleanupPending: Bool = false
     @Published public private(set) var credentialDiagnosticSummary: String = ""
+    @Published public private(set) var lastClusterDiagnostic: String = ""
     public var isInteractiveLoginPresented: Bool = false {
         didSet {
             if isInteractiveLoginPresented {
@@ -645,6 +646,10 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             return
         }
 
+        if let diag = SpotifyClusterParser.diagnoseDealerMessage(text) {
+            self.lastClusterDiagnostic = diag
+        }
+
         if let result = SpotifyClusterParser.parseDealerMessage(text, receivedAtCFTime: receivedAt) {
             self.reconnectAttempt = 0
             self.connectionState = .connected
@@ -773,6 +778,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 authRetryCount = 0
                 connectionState = .connected
                 lastPushDate = Date()
+                lastClusterDiagnostic = SpotifyClusterParser.diagnoseClusterJSONData(data, source: "PUT")
 
                 if let initialResult = SpotifyClusterParser.parseClusterJSONData(
                     data,
@@ -926,6 +932,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !name.isEmpty else {
+                self.appendClusterDiagnosticTag("api=\(http.statusCode)")
                 self.failedTrackResolutionTimes[uri] = Date()
                 if self.activeUnresolvedTrackState?.uri == uri {
                     self.activeUnresolvedTrackState = nil
@@ -933,6 +940,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 return
             }
 
+            self.appendClusterDiagnosticTag("api=200")
             self.failedTrackResolutionTimes.removeValue(forKey: uri)
 
             let artistList: [String]
@@ -1005,6 +1013,16 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 isAdvertisement: false
             ))
         }
+    }
+
+    private func appendClusterDiagnosticTag(_ tag: String) {
+        let base: String
+        if let range = lastClusterDiagnostic.range(of: " | api=") {
+            base = String(lastClusterDiagnostic[..<range.lowerBound])
+        } else {
+            base = lastClusterDiagnostic
+        }
+        lastClusterDiagnostic = base.isEmpty ? tag : "\(base) | \(tag)"
     }
 
     private func applySnapshot(_ snapshot: SpotifyTrackSnapshot) {
@@ -1216,6 +1234,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
         isLoggedIn = false
         hasCompleteCredentials = false
         credentialDiagnosticSummary = ""
+        lastClusterDiagnostic = ""
         latestSnapshot = nil
         lastPushDate = nil
         playerStatusText = String(localized: "未登入")
