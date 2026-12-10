@@ -646,11 +646,12 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             return
         }
 
-        if let diag = SpotifyClusterParser.diagnoseDealerMessage(text) {
+        let parsed = SpotifyClusterParser.parseDealerMessageWithDiagnostic(text, receivedAtCFTime: receivedAt)
+        if let diag = parsed.diagnostic {
             self.lastClusterDiagnostic = diag
         }
 
-        if let result = SpotifyClusterParser.parseDealerMessage(text, receivedAtCFTime: receivedAt) {
+        if let result = parsed.result {
             self.reconnectAttempt = 0
             self.connectionState = .connected
             self.lastPushDate = Date()
@@ -778,12 +779,14 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
                 authRetryCount = 0
                 connectionState = .connected
                 lastPushDate = Date()
-                lastClusterDiagnostic = SpotifyClusterParser.diagnoseClusterJSONData(data, source: "PUT")
-
-                if let initialResult = SpotifyClusterParser.parseClusterJSONData(
+                let parsedInitial = SpotifyClusterParser.parseClusterJSONDataWithDiagnostic(
                     data,
+                    source: "PUT",
                     receivedAtCFTime: CACurrentMediaTime()
-                ) {
+                )
+                lastClusterDiagnostic = parsedInitial.diagnostic
+
+                if let initialResult = parsedInitial.result {
                     applyClusterResult(initialResult)
                 } else {
                     playerStatusText = String(localized: "已連線（等待 Spotify 播放）")
@@ -865,6 +868,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             trackMetadataResolveTask?.cancel()
             trackMetadataResolveTask = nil
             trackMetadataResolveTaskID = nil
+            appendClusterDiagnosticTag("api=cache")
             applySnapshot(SpotifyTrackSnapshot(
                 track: cached.track,
                 trackURI: uri,
@@ -883,6 +887,7 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
 
         if let lastFailed = failedTrackResolutionTimes[uri],
            Date().timeIntervalSince(lastFailed) < 30.0 {
+            appendClusterDiagnosticTag("api=cooldown")
             return
         }
 
@@ -920,19 +925,40 @@ public final class SpotifyConnectService: NSObject, ObservableObject {
             request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  !Task.isCancelled,
-                  let self = self,
-                  self.trackMetadataResolveTaskID == taskID,
-                  let http = response as? HTTPURLResponse else {
+            let fetchedData: Data
+            let fetchedResponse: URLResponse
+            do {
+                (fetchedData, fetchedResponse) = try await URLSession.shared.data(for: request)
+            } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    return
+                }
+                if let self = self, self.trackMetadataResolveTaskID == taskID {
+                    self.appendClusterDiagnosticTag("api=err")
+                }
                 return
             }
 
-            guard (200...299).contains(http.statusCode),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard !Task.isCancelled,
+                  let self = self,
+                  self.trackMetadataResolveTaskID == taskID,
+                  let http = fetchedResponse as? HTTPURLResponse else {
+                return
+            }
+
+            guard (200...299).contains(http.statusCode) else {
+                self.appendClusterDiagnosticTag("api=\(http.statusCode)")
+                self.failedTrackResolutionTimes[uri] = Date()
+                if self.activeUnresolvedTrackState?.uri == uri {
+                    self.activeUnresolvedTrackState = nil
+                }
+                return
+            }
+
+            guard let json = try? JSONSerialization.jsonObject(with: fetchedData) as? [String: Any],
                   let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !name.isEmpty else {
-                self.appendClusterDiagnosticTag("api=\(http.statusCode)")
+                self.appendClusterDiagnosticTag("api=200_empty")
                 self.failedTrackResolutionTimes[uri] = Date()
                 if self.activeUnresolvedTrackState?.uri == uri {
                     self.activeUnresolvedTrackState = nil

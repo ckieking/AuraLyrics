@@ -282,6 +282,7 @@ private struct SystemDiagnosticsView: View {
     @ObservedObject private var musicMonitor = AppleMusicMonitor.shared
     @ObservedObject private var spotifyService = SpotifyConnectService.shared
     @State private var copiedClusterDiag = false
+    @State private var copyTrigger = 0
 
     var body: some View {
         Form {
@@ -408,10 +409,7 @@ private struct SystemDiagnosticsView: View {
                                 Button {
                                     UIPasteboard.general.string = spotifyService.lastClusterDiagnostic
                                     copiedClusterDiag = true
-                                    Task { @MainActor in
-                                        try? await Task.sleep(nanoseconds: 2_000_000_000)
-                                        copiedClusterDiag = false
-                                    }
+                                    copyTrigger &+= 1
                                 } label: {
                                     Text(copiedClusterDiag ? String(localized: "已複製") : String(localized: "複製"))
                                         .font(.caption)
@@ -419,6 +417,12 @@ private struct SystemDiagnosticsView: View {
                                 }
                                 .buttonStyle(.borderless)
                                 .foregroundColor(copiedClusterDiag ? .green : .pink)
+                                .task(id: copyTrigger) {
+                                    guard copyTrigger > 0 else { return }
+                                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                    guard !Task.isCancelled else { return }
+                                    copiedClusterDiag = false
+                                }
                             }
 
                             Text(spotifyService.lastClusterDiagnostic)
