@@ -77,7 +77,7 @@ public struct AuraLyricsLiveActivityWidget: Widget {
             } compactTrailing: {
                 // Compact trailing presentation with push animation.
                 CompactTrailingView(
-                    currentLine: context.isStale ? String(localized: "已暫停") : context.state.currentLine
+                    currentLine: context.isStale ? String(localized: "已暫停") : context.state.effectiveCompactLine
                 )
             } minimal: {
                 // Minimal presentation.
@@ -146,28 +146,24 @@ private struct CompactTrailingAdaptiveView: View {
     let currentLine: String
 
     var body: some View {
-        if isLimitedInWidth {
-            Image(systemName: "waveform")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(.pink)
-                .padding(.trailing, 4)
-        } else {
-            CompactTrailingLyricsText(currentLine: currentLine)
-        }
+        CompactTrailingLyricsText(currentLine: currentLine, isLimitedWidth: isLimitedInWidth)
     }
 }
 
 private struct CompactTrailingLyricsText: View {
     let currentLine: String
+    var isLimitedWidth: Bool = false
 
     var body: some View {
         Text(currentLine)
             .id(currentLine)
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .font(.system(size: isLimitedWidth ? 10.5 : 11.5, weight: .semibold, design: .rounded))
             .foregroundColor(.white)
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .padding(.trailing, 4)
+            .minimumScaleFactor(isLimitedWidth ? 0.5 : 0.6)
+            .allowsTightening(true)
+            .truncationMode(.tail)
+            .padding(.trailing, isLimitedWidth ? 1 : 2)
             .transition(.push(from: .bottom))
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
     }

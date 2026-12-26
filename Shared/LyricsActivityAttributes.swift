@@ -7,6 +7,8 @@ public struct LyricsActivityAttributes: ActivityAttributes {
     public struct ContentState: Codable, Hashable, Sendable {
         /// Primary current lyrics line text.
         public var currentLine: String
+        /// Optional paged segment displayed in Dynamic Island compact trailing view.
+        public var compactLine: String?
         /// Secondary row text (translation or next line preview).
         public var secondaryLine: String?
         /// Track title.
@@ -24,8 +26,14 @@ public struct LyricsActivityAttributes: ActivityAttributes {
         /// Indicates whether system appearance is in light mode.
         public var isLightMode: Bool
 
+        /// Text rendered in Dynamic Island compact trailing presentation, falling back to full `currentLine`.
+        public var effectiveCompactLine: String {
+            compactLine ?? currentLine
+        }
+
         public init(
             currentLine: String,
+            compactLine: String? = nil,
             secondaryLine: String? = nil,
             trackTitle: String,
             artistName: String,
@@ -36,6 +44,7 @@ public struct LyricsActivityAttributes: ActivityAttributes {
             isLightMode: Bool = false
         ) {
             self.currentLine = currentLine
+            self.compactLine = compactLine
             self.secondaryLine = secondaryLine
             self.trackTitle = trackTitle
             self.artistName = artistName
