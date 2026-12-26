@@ -75,9 +75,10 @@ public struct AuraLyricsLiveActivityWidget: Widget {
                     artworkPath: context.state.artworkPath
                 )
             } compactTrailing: {
-                // Compact trailing presentation with push animation.
+                // Compact trailing presentation with fixed typography and locked pill width.
                 CompactTrailingView(
-                    currentLine: context.isStale ? String(localized: "已暫停") : context.state.effectiveCompactLine
+                    currentLine: context.isStale ? String(localized: "已暫停") : context.state.effectiveCompactLine,
+                    compactStyle: context.state.compactStyle
                 )
             } minimal: {
                 // Minimal presentation.
@@ -130,12 +131,13 @@ struct CompactLeadingView: View {
 // MARK: - Compact Trailing View
 struct CompactTrailingView: View {
     let currentLine: String
+    let compactStyle: String
 
     var body: some View {
         if #available(iOS 27.0, *) {
-            CompactTrailingAdaptiveView(currentLine: currentLine)
+            CompactTrailingAdaptiveView(currentLine: currentLine, compactStyle: compactStyle)
         } else {
-            CompactTrailingLyricsText(currentLine: currentLine)
+            CompactTrailingLyricsText(currentLine: currentLine, compactStyle: compactStyle)
         }
     }
 }
@@ -144,28 +146,52 @@ struct CompactTrailingView: View {
 private struct CompactTrailingAdaptiveView: View {
     @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
     let currentLine: String
+    let compactStyle: String
 
     var body: some View {
-        CompactTrailingLyricsText(currentLine: currentLine, isLimitedWidth: isLimitedInWidth)
+        CompactTrailingLyricsText(
+            currentLine: currentLine,
+            compactStyle: compactStyle,
+            isLimitedWidth: isLimitedInWidth
+        )
     }
 }
 
 private struct CompactTrailingLyricsText: View {
     let currentLine: String
+    let compactStyle: String
     var isLimitedWidth: Bool = false
 
+    private var widthTemplate: String {
+        if isLimitedWidth {
+            return "國國國國"
+        }
+        if compactStyle == DynamicIslandCompactStyle.textOnly.rawValue {
+            return "國國國國國國國"
+        }
+        return "國國國國國國"
+    }
+
     var body: some View {
-        Text(currentLine)
-            .id(currentLine)
-            .font(.system(size: isLimitedWidth ? 10.5 : 11.5, weight: .semibold, design: .rounded))
-            .foregroundColor(.white)
-            .lineLimit(1)
-            .minimumScaleFactor(isLimitedWidth ? 0.6 : 0.65)
-            .allowsTightening(true)
-            .truncationMode(.tail)
-            .padding(.trailing, isLimitedWidth ? 2 : 3)
-            .transition(.push(from: .bottom))
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
+        let font = Font.system(size: isLimitedWidth ? 10.5 : 11.5, weight: .semibold, design: .rounded)
+        ZStack(alignment: .leading) {
+            Text(widthTemplate)
+                .font(font)
+                .lineLimit(1)
+                .hidden()
+                .accessibilityHidden(true)
+
+            Text(currentLine)
+                .id(currentLine)
+                .font(font)
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .allowsTightening(true)
+                .truncationMode(.tail)
+                .transition(.push(from: .bottom))
+                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
+        }
+        .padding(.trailing, isLimitedWidth ? 2 : 3)
     }
 }
 

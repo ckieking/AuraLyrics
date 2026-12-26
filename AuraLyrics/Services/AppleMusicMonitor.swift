@@ -724,7 +724,10 @@ public final class AppleMusicMonitor: ObservableObject {
                 track: currentTrack,
                 isPlaying: isPlaying,
                 progress: playbackProgress,
-                nextLineIntervalSec: nextLineIntervalSec
+                nextLineIntervalSec: nextLineIntervalSec,
+                syllables: current.syllables,
+                lineStartTimeMs: current.timeMs,
+                currentPlaybackTimeSec: interpolatedPlaybackTimeSec()
             )
         } else {
             let isPlaceholder = (currentTrack.title == TrackInfo.placeholder.title)

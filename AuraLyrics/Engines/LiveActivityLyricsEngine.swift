@@ -1,6 +1,7 @@
 import Foundation
 import ActivityKit
 import Combine
+import NaturalLanguage
 import UIKit
 
 /// Native Live Activity and Dynamic Island lyrics engine using ActivityKit.
@@ -55,8 +56,28 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         let album: String
     }
 
-    private static let playingRelevanceScore: Double = 100.0
-    private static let pausedRelevanceScore: Double = 0.0
+    /// Semantic dynamic-island segment with exact UTF-16 offsets in its source lyric line.
+    public struct CompactLyricSegment: Equatable, Sendable {
+        public let text: String
+        public let startUTF16: Int
+        public let endUTF16: Int
+        public let visualWeight: Double
+
+        public init(text: String, startUTF16: Int, endUTF16: Int, visualWeight: Double) {
+            self.text = text
+            self.startUTF16 = startUTF16
+            self.endUTF16 = endUTF16
+            self.visualWeight = visualWeight
+        }
+    }
+
+    private struct SemanticToken {
+        let startIndex: String.Index
+        let endIndex: String.Index
+        let startUTF16: Int
+        let endUTF16: Int
+        let endsWithPunctuation: Bool
+    }
 
     private var currentActivity: Activity<LyricsActivityAttributes>?
     private var lastSentState: LyricsActivityAttributes.ContentState?
@@ -76,124 +97,381 @@ public final class LiveActivityLyricsEngine: ObservableObject {
             }
             return value >= 0x2E80
         }
-        return isWide ? 2.0 : 1.0
+        if isWide { return 2.0 }
+        if "ilI1'.,:;!|() ".contains(character) { return 0.6 }
+        if character.isASCII && character.isUppercase { return 1.2 }
+        if "WM@#%&".contains(character) { return 1.2 }
+        return 1.0
     }
 
     private nonisolated static func visualWidth(of text: Substring) -> Double {
         text.reduce(0.0) { $0 + visualWidth(of: $1) }
     }
 
-    private nonisolated static func isPreferredBreakAfter(_ ch: Character) -> Bool {
-        "，。、！？,.;!?—/".contains(ch)
+    private nonisolated static func isClausePunctuation(_ ch: Character) -> Bool {
+        "，。！？；、,.;!?—…".contains(ch)
     }
 
-    /// Splits a lyric line into balanced segments sized for Dynamic Island compact trailing display.
+    private nonisolated static func makeTrimmedSegment(
+        in text: String,
+        from rawStart: String.Index,
+        to rawEnd: String.Index
+    ) -> CompactLyricSegment? {
+        var s = rawStart
+        var e = rawEnd
+        while s < e && text[s].isWhitespace {
+            s = text.index(after: s)
+        }
+        while e > s {
+            let prev = text.index(before: e)
+            if text[prev].isWhitespace {
+                e = prev
+            } else {
+                break
+            }
+        }
+        guard s < e else { return nil }
+        let slice = text[s..<e]
+        return CompactLyricSegment(
+            text: String(slice),
+            startUTF16: text.utf16.distance(from: text.startIndex, to: s),
+            endUTF16: text.utf16.distance(from: text.startIndex, to: e),
+            visualWeight: visualWidth(of: slice)
+        )
+    }
+
+    private nonisolated static func splitTokenByWeight(
+        in text: String,
+        start: String.Index,
+        end: String.Index,
+        maxWeightedUnits: Double
+    ) -> [SemanticToken] {
+        var result: [SemanticToken] = []
+        var cursor = start
+        while cursor < end {
+            var next = cursor
+            var acc = 0.0
+            while next < end {
+                let w = visualWidth(of: text[next])
+                if next > cursor && acc + w > maxWeightedUnits {
+                    break
+                }
+                acc += w
+                next = text.index(after: next)
+            }
+            if next == cursor {
+                next = text.index(after: cursor)
+            }
+            let lastChar = text[text.index(before: next)]
+            result.append(SemanticToken(
+                startIndex: cursor,
+                endIndex: next,
+                startUTF16: text.utf16.distance(from: text.startIndex, to: cursor),
+                endUTF16: text.utf16.distance(from: text.startIndex, to: next),
+                endsWithPunctuation: isClausePunctuation(lastChar)
+            ))
+            cursor = next
+        }
+        return result
+    }
+
+    /// Splits a lyric line into balanced, semantically natural segments using punctuation clauses, `NLTokenizer`, and DP packing.
+    public nonisolated static func splitForCompactDynamicIsland(
+        _ text: String,
+        maxWeightedUnits: Double,
+        maxSegments: Int = 4
+    ) -> [CompactLyricSegment] {
+        guard let full = makeTrimmedSegment(in: text, from: text.startIndex, to: text.endIndex) else {
+            return [CompactLyricSegment(text: "", startUTF16: 0, endUTF16: 0, visualWeight: 0)]
+        }
+        guard maxWeightedUnits.isFinite, maxWeightedUnits > 0, maxSegments > 1, full.visualWeight > maxWeightedUnits else {
+            return [full]
+        }
+
+        let trimmedStart = text.utf16.index(text.startIndex, offsetBy: full.startUTF16)
+        let trimmedEnd = text.utf16.index(text.startIndex, offsetBy: full.endUTF16)
+
+        // 1. Split into clauses on punctuation, keeping trailing punctuation runs attached.
+        var clauses: [(String.Index, String.Index, Bool)] = []
+        var clauseStart = trimmedStart
+        var idx = trimmedStart
+        while idx < trimmedEnd {
+            if isClausePunctuation(text[idx]) {
+                var puncEnd = text.index(after: idx)
+                while puncEnd < trimmedEnd && isClausePunctuation(text[puncEnd]) {
+                    puncEnd = text.index(after: puncEnd)
+                }
+                clauses.append((clauseStart, puncEnd, true))
+                var nextStart = puncEnd
+                while nextStart < trimmedEnd && text[nextStart].isWhitespace {
+                    nextStart = text.index(after: nextStart)
+                }
+                clauseStart = nextStart
+                idx = nextStart
+            } else {
+                idx = text.index(after: idx)
+            }
+        }
+        if clauseStart < trimmedEnd {
+            clauses.append((clauseStart, trimmedEnd, false))
+        }
+
+        // 2. Tokenize over-budget clauses with NLTokenizer (.word), keeping exact UTF-16 ranges.
+        var tokens: [SemanticToken] = []
+        for (cStart, cEnd, endsWithPunc) in clauses {
+            guard let clauseSeg = makeTrimmedSegment(in: text, from: cStart, to: cEnd) else { continue }
+            let cs = text.utf16.index(text.startIndex, offsetBy: clauseSeg.startUTF16)
+            let ce = text.utf16.index(text.startIndex, offsetBy: clauseSeg.endUTF16)
+
+            if clauseSeg.visualWeight <= maxWeightedUnits {
+                tokens.append(SemanticToken(
+                    startIndex: cs,
+                    endIndex: ce,
+                    startUTF16: clauseSeg.startUTF16,
+                    endUTF16: clauseSeg.endUTF16,
+                    endsWithPunctuation: endsWithPunc
+                ))
+                continue
+            }
+
+            let tokenizer = NLTokenizer(unit: .word)
+            tokenizer.string = text
+            var wordRanges: [Range<String.Index>] = []
+            tokenizer.enumerateTokens(in: cs..<ce) { range, _ in
+                wordRanges.append(range)
+                return true
+            }
+
+            if wordRanges.isEmpty {
+                tokens.append(contentsOf: splitTokenByWeight(in: text, start: cs, end: ce, maxWeightedUnits: maxWeightedUnits))
+                continue
+            }
+
+            var clauseTokens: [SemanticToken] = []
+            var cursor = cs
+            for (wIdx, wRange) in wordRanges.enumerated() {
+                // Attach any gap text (e.g. quotes/symbols) to the previous token if present, or include with this token.
+                var tokStart = wRange.lowerBound
+                var tokEnd = wRange.upperBound
+                if cursor < tokStart {
+                    let gap = text[cursor..<tokStart]
+                    if gap.contains(where: { !$0.isWhitespace }) {
+                        if let prev = clauseTokens.popLast() {
+                            let mergedEnd = tokStart
+                            let mergedLast = text[text.index(before: mergedEnd)]
+                            clauseTokens.append(SemanticToken(
+                                startIndex: prev.startIndex,
+                                endIndex: mergedEnd,
+                                startUTF16: prev.startUTF16,
+                                endUTF16: text.utf16.distance(from: text.startIndex, to: mergedEnd),
+                                endsWithPunctuation: isClausePunctuation(mergedLast)
+                            ))
+                        } else {
+                            tokStart = cursor
+                        }
+                    }
+                }
+                if wIdx == wordRanges.count - 1 && tokEnd < ce {
+                    tokEnd = ce
+                }
+                let tokWeight = visualWidth(of: text[tokStart..<tokEnd])
+                if tokWeight > maxWeightedUnits {
+                    clauseTokens.append(contentsOf: splitTokenByWeight(in: text, start: tokStart, end: tokEnd, maxWeightedUnits: maxWeightedUnits))
+                } else {
+                    let lastCh = text[text.index(before: tokEnd)]
+                    clauseTokens.append(SemanticToken(
+                        startIndex: tokStart,
+                        endIndex: tokEnd,
+                        startUTF16: text.utf16.distance(from: text.startIndex, to: tokStart),
+                        endUTF16: text.utf16.distance(from: text.startIndex, to: tokEnd),
+                        endsWithPunctuation: isClausePunctuation(lastCh)
+                    ))
+                }
+                cursor = tokEnd
+            }
+            tokens.append(contentsOf: clauseTokens)
+        }
+
+        let n = tokens.count
+        guard n >= 2 else { return [full] }
+
+        // 3. Precompute visual weight for any contiguous token range in O(1).
+        let maxK = min(maxSegments, n)
+        let effectiveCap = max(maxWeightedUnits, (full.visualWeight / Double(maxK)) * 1.05)
+
+        var kTarget = maxK
+        for candidateK in 2...maxK {
+            if full.visualWeight <= effectiveCap * Double(candidateK) {
+                kTarget = candidateK
+                break
+            }
+        }
+        let idealWidth = full.visualWeight / Double(kTarget)
+        let minChunkWeight = min(3.5, idealWidth * 0.45)
+
+        var segWidthCache = [[Double]](repeating: [Double](repeating: 0.0, count: n + 1), count: n)
+        for i in 0..<n {
+            for j in (i + 1)...n {
+                segWidthCache[i][j] = visualWidth(of: text[tokens[i].startIndex..<tokens[j - 1].endIndex])
+            }
+        }
+
+        // 4. DP minimum-raggedness partitioning into exactly kTarget segments.
+        let inf = Double.infinity
+        var dp = [[Double]](repeating: [Double](repeating: inf, count: n + 1), count: kTarget + 1)
+        var parent = [[Int]](repeating: [Int](repeating: 0, count: n + 1), count: kTarget + 1)
+        dp[0][0] = 0.0
+
+        for k in 1...kTarget {
+            let minJ = k
+            let maxJ = n - (kTarget - k)
+            guard minJ <= maxJ else { continue }
+            for j in minJ...maxJ {
+                let minI = k - 1
+                let maxI = j - 1
+                for i in minI...maxI {
+                    let prevCost = dp[k - 1][i]
+                    guard prevCost.isFinite else { continue }
+                    let segWidth = segWidthCache[i][j]
+                    let diff = segWidth - idealWidth
+                    var cost = diff * diff
+                    if segWidth > effectiveCap {
+                        cost += 400.0
+                    }
+                    if segWidth < minChunkWeight {
+                        cost += 60.0
+                    }
+                    if tokens[j - 1].endsWithPunctuation {
+                        cost -= 4.0
+                    }
+                    let totalCost = prevCost + cost
+                    if totalCost < dp[k][j] {
+                        dp[k][j] = totalCost
+                        parent[k][j] = i
+                    }
+                }
+            }
+        }
+
+        guard dp[kTarget][n].isFinite else { return [full] }
+
+        var ranges: [(Int, Int)] = []
+        ranges.reserveCapacity(kTarget)
+        var curJ = n
+        for k in stride(from: kTarget, through: 1, by: -1) {
+            let curI = parent[k][curJ]
+            ranges.append((curI, curJ))
+            curJ = curI
+        }
+        ranges.reverse()
+
+        var segments: [CompactLyricSegment] = []
+        segments.reserveCapacity(ranges.count)
+        for (i, j) in ranges {
+            if let seg = makeTrimmedSegment(in: text, from: tokens[i].startIndex, to: tokens[j - 1].endIndex) {
+                segments.append(seg)
+            }
+        }
+        return segments.isEmpty ? [full] : segments
+    }
+
+    /// Splits a lyric line into balanced string segments sized for Dynamic Island compact trailing display.
     public nonisolated static func paginateForCompactDynamicIsland(
         _ text: String,
         maxWeightedUnits: Double,
-        maxSegments: Int = 3
+        maxSegments: Int = 4
     ) -> [String] {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, maxWeightedUnits > 0, maxWeightedUnits.isFinite, maxSegments > 1 else {
-            return [trimmed]
+        splitForCompactDynamicIsland(text, maxWeightedUnits: maxWeightedUnits, maxSegments: maxSegments).map(\.text)
+    }
+
+    private nonisolated static func resolveSegmentStartDelays(
+        segments: [CompactLyricSegment],
+        syllables: [LyricSyllable]?,
+        lineStartTimeMs: Int?,
+        currentPlaybackTimeSec: TimeInterval?,
+        nextLineIntervalSec: TimeInterval?
+    ) -> (initialIndex: Int, futureSteps: [(segmentIndex: Int, delaySec: TimeInterval)]) {
+        guard segments.count > 1 else {
+            return (0, [])
         }
 
-        let chars = Array(trimmed)
-        let weights = chars.map { visualWidth(of: $0) }
-        var prefixWeights = [Double](repeating: 0.0, count: chars.count + 1)
-        for idx in 0..<chars.count {
-            prefixWeights[idx + 1] = prefixWeights[idx] + weights[idx]
-        }
-
-        let totalWeight = prefixWeights[chars.count]
-        guard totalWeight > maxWeightedUnits else {
-            return [trimmed]
-        }
-
-        let segmentCount = min(maxSegments, max(2, Int(ceil(totalWeight / maxWeightedUnits))))
-        var segments: [String] = []
-        segments.reserveCapacity(segmentCount)
-
-        var start = 0
-        for segIndex in 0..<segmentCount {
-            while start < chars.count && chars[start].isWhitespace {
-                start += 1
+        if let syllables = syllables, !syllables.isEmpty {
+            var sylRanges: [(startUTF16: Int, endUTF16: Int, timeMs: Int)] = []
+            sylRanges.reserveCapacity(syllables.count)
+            var utf16Cursor = 0
+            for syl in syllables {
+                let len = syl.text.utf16.count
+                sylRanges.append((utf16Cursor, utf16Cursor + len, syl.timeMs))
+                utf16Cursor += len
             }
-            guard start < chars.count else { break }
 
-            let remainingSegments = segmentCount - segIndex
-            let remainingWeight = totalWeight - prefixWeights[start]
-            if remainingSegments == 1
-                || chars.count - start < remainingSegments
-                || remainingWeight <= maxWeightedUnits {
-                let tail = String(chars[start..<chars.count]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !tail.isEmpty {
-                    segments.append(tail)
+            let baseMs = lineStartTimeMs ?? syllables.first?.timeMs ?? 0
+            var segStartMs: [Int] = []
+            segStartMs.reserveCapacity(segments.count)
+            var lastMs = baseMs
+            for (sIdx, seg) in segments.enumerated() {
+                if sIdx == 0 {
+                    segStartMs.append(lastMs)
+                    continue
                 }
-                break
+                let matched = sylRanges.first(where: { $0.endUTF16 > seg.startUTF16 })
+                let resolvedMs = max(lastMs, matched?.timeMs ?? lastMs)
+                segStartMs.append(resolvedMs)
+                lastMs = resolvedMs
             }
 
-            let perSegmentTarget = remainingWeight / Double(remainingSegments)
-            let targetEndWeight = prefixWeights[start] + perSegmentTarget
-
-            let minCut = start + 1
-            let maxCut = chars.count - (remainingSegments - 1)
-            guard minCut <= maxCut else {
-                let tail = String(chars[start..<chars.count]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !tail.isEmpty {
-                    segments.append(tail)
-                }
-                break
+            let currentMs: Int
+            if let currentSec = currentPlaybackTimeSec, currentSec.isFinite {
+                currentMs = Int((currentSec * 1000.0).rounded())
+            } else {
+                currentMs = baseMs
             }
 
-            var idealCut = minCut
-            while idealCut < maxCut && prefixWeights[idealCut] < targetEndWeight {
-                idealCut += 1
-            }
-
-            let windowLow = max(minCut, idealCut - 4)
-            let windowHigh = min(maxCut, idealCut + 4)
-            let minChunkWeight = min(4.0, perSegmentTarget * 0.45)
-
-            var chosenCut = idealCut
-            var bestScore = Double.greatestFiniteMagnitude
-            for candidate in windowLow...windowHigh {
-                let prevChar = chars[candidate - 1]
-                let currentChar = chars[candidate]
-                let isWhitespaceBoundary = prevChar.isWhitespace || currentChar.isWhitespace
-                let isPunctuationBoundary = isPreferredBreakAfter(prevChar)
-                let pieceWeight = prefixWeights[candidate] - prefixWeights[start]
-                let tailWeight = totalWeight - prefixWeights[candidate]
-                let dist = abs(prefixWeights[candidate] - targetEndWeight)
-
-                var score: Double
-                if isPunctuationBoundary {
-                    score = dist * 0.55
-                } else if isWhitespaceBoundary {
-                    score = dist * 0.65
+            var initialIndex = 0
+            for sIdx in 1..<segStartMs.count {
+                if segStartMs[sIdx] <= currentMs {
+                    initialIndex = sIdx
                 } else {
-                    score = dist + 2.5
-                }
-                if pieceWeight > maxWeightedUnits {
-                    score += 50.0
-                }
-                if pieceWeight < minChunkWeight || tailWeight < minChunkWeight {
-                    score += 25.0
-                }
-                if score < bestScore {
-                    bestScore = score
-                    chosenCut = candidate
+                    break
                 }
             }
 
-            let piece = String(chars[start..<chosenCut]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !piece.isEmpty {
-                segments.append(piece)
+            var steps: [(segmentIndex: Int, delaySec: TimeInterval)] = []
+            var prevMs = max(currentMs, segStartMs[initialIndex])
+            for sIdx in (initialIndex + 1)..<segments.count {
+                let rawDeltaSec = Double(segStartMs[sIdx] - prevMs) / 1000.0
+                let clampedDelay: TimeInterval
+                if rawDeltaSec.isFinite && rawDeltaSec > 0 {
+                    clampedDelay = min(max(rawDeltaSec, 0.25), 60.0)
+                } else {
+                    clampedDelay = 0.85
+                }
+                steps.append((segmentIndex: sIdx, delaySec: clampedDelay))
+                prevMs = max(prevMs, segStartMs[sIdx])
             }
-            start = chosenCut
+            return (initialIndex, steps)
         }
 
-        return segments.isEmpty ? [trimmed] : segments
+        guard let interval = nextLineIntervalSec, interval.isFinite, interval > 0 else {
+            return (0, [])
+        }
+        let remainingBudget = max(0.0, min(interval, 60.0) - 0.35)
+        let segWeights = segments.map { max(1.0, $0.visualWeight) }
+        let totalSegWeight = segWeights.reduce(0.0, +)
+
+        var steps: [(segmentIndex: Int, delaySec: TimeInterval)] = []
+        var elapsed = 0.0
+        for sIdx in 1..<segments.count {
+            let prevFraction = totalSegWeight > 0 ? (segWeights[sIdx - 1] / totalSegWeight) : (1.0 / Double(segments.count))
+            let rawDelay = max(0.85, remainingBudget * prevFraction)
+            let stepDelay = min(rawDelay, remainingBudget)
+            guard stepDelay.isFinite, elapsed + stepDelay <= remainingBudget else {
+                break
+            }
+            elapsed += stepDelay
+            steps.append((segmentIndex: sIdx, delaySec: stepDelay))
+        }
+        return (0, steps)
     }
 
     private func artworkTrackKey(for track: TrackInfo) -> ArtworkKey {
@@ -307,8 +585,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                 await activity.update(
                     ActivityContent(
                         state: initialContentState,
-                        staleDate: Date().addingTimeInterval(8),
-                        relevanceScore: Self.playingRelevanceScore
+                        staleDate: Date().addingTimeInterval(8)
                     )
                 )
             }
@@ -328,8 +605,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                 attributes: attributes,
                 content: .init(
                     state: initialContentState,
-                    staleDate: Date().addingTimeInterval(8),
-                    relevanceScore: Self.playingRelevanceScore
+                    staleDate: Date().addingTimeInterval(8)
                 ),
                 pushType: nil
             )
@@ -354,7 +630,10 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         track: TrackInfo,
         isPlaying: Bool,
         progress: Double,
-        nextLineIntervalSec: TimeInterval? = nil
+        nextLineIntervalSec: TimeInterval? = nil,
+        syllables: [LyricSyllable]? = nil,
+        lineStartTimeMs: Int? = nil,
+        currentPlaybackTimeSec: TimeInterval? = nil
     ) {
         guard isEnabled else { return }
 
@@ -404,19 +683,37 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         compactPagingTask?.cancel()
         compactPagingTask = nil
 
-        let compactBudget = (compactStyle == .textOnly) ? 18.0 : 16.0
-        let segments: [String]
-        if isPlaying, let interval = nextLineIntervalSec, interval.isFinite, interval >= 2.2, !line.isEmpty {
-            let maxSegs = min(3, max(1, Int(min(interval, 60.0) / 1.1)))
-            segments = Self.paginateForCompactDynamicIsland(
-                line,
-                maxWeightedUnits: compactBudget,
-                maxSegments: maxSegs
-            )
+        let compactBudget = (compactStyle == .textOnly) ? 14.0 : 12.0
+        let segments: [CompactLyricSegment]
+        if isPlaying && !line.isEmpty {
+            if let syllables = syllables, !syllables.isEmpty {
+                segments = Self.splitForCompactDynamicIsland(
+                    line,
+                    maxWeightedUnits: compactBudget,
+                    maxSegments: 4
+                )
+            } else if let interval = nextLineIntervalSec, interval.isFinite, interval >= 2.0 {
+                let maxSegs = min(4, max(1, Int(min(interval, 60.0) / 0.95)))
+                segments = Self.splitForCompactDynamicIsland(
+                    line,
+                    maxWeightedUnits: compactBudget,
+                    maxSegments: maxSegs
+                )
+            } else {
+                segments = []
+            }
         } else {
-            segments = [line]
+            segments = []
         }
-        let initialCompactLine: String? = segments.count > 1 ? segments[0] : nil
+
+        let schedule = Self.resolveSegmentStartDelays(
+            segments: segments,
+            syllables: syllables,
+            lineStartTimeMs: lineStartTimeMs,
+            currentPlaybackTimeSec: currentPlaybackTimeSec,
+            nextLineIntervalSec: nextLineIntervalSec
+        )
+        let initialCompactLine: String? = segments.count > 1 ? segments[schedule.initialIndex].text : nil
 
         let updatedState = LyricsActivityAttributes.ContentState(
             currentLine: line,
@@ -436,7 +733,6 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         let safeDelta = (nextLineIntervalSec?.isFinite == true) ? (nextLineIntervalSec ?? 8.0) : 8.0
         let staleTimeout = min(max(safeDelta + 2.5, 4.0), 12.0)
         let targetStaleDate = Date().addingTimeInterval(staleTimeout)
-        let relevance = isPlaying ? Self.playingRelevanceScore : Self.pausedRelevanceScore
 
         updateTask?.cancel()
         updateTask = Task {
@@ -444,29 +740,17 @@ public final class LiveActivityLyricsEngine: ObservableObject {
             await activity.update(
                 ActivityContent(
                     state: updatedState,
-                    staleDate: targetStaleDate,
-                    relevanceScore: relevance
+                    staleDate: targetStaleDate
                 )
             )
         }
 
-        if segments.count > 1, let interval = nextLineIntervalSec, interval.isFinite {
+        if segments.count > 1 && !schedule.futureSteps.isEmpty {
             let activityID = activity.id
-            let remainingBudget = max(0.0, min(interval, 60.0) - 0.35)
-            let segWeights = segments.map { max(1.0, Self.visualWidth(of: $0[...])) }
-            let totalSegWeight = segWeights.reduce(0.0, +)
-
+            let futureSteps = schedule.futureSteps
             compactPagingTask = Task { @MainActor [weak self] in
-                var elapsed = 0.0
-                for idx in 1..<segments.count {
-                    let prevFraction = totalSegWeight > 0 ? (segWeights[idx - 1] / totalSegWeight) : (1.0 / Double(segments.count))
-                    let rawDelay = max(0.9, remainingBudget * prevFraction)
-                    let stepDelay = min(rawDelay, remainingBudget)
-                    guard stepDelay.isFinite, elapsed + stepDelay <= remainingBudget else {
-                        break
-                    }
-                    elapsed += stepDelay
-                    try? await Task.sleep(nanoseconds: UInt64(stepDelay * 1_000_000_000))
+                for step in futureSteps {
+                    try? await Task.sleep(nanoseconds: UInt64(step.delaySec * 1_000_000_000))
                     guard !Task.isCancelled,
                           let self = self,
                           self.currentActivity?.id == activityID,
@@ -475,7 +759,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                           state.isPlaying else {
                         return
                     }
-                    state.compactLine = segments[idx]
+                    state.compactLine = segments[step.segmentIndex].text
                     self.lastSentState = state
                     let refreshedStale = max(targetStaleDate, Date().addingTimeInterval(4.0))
                     self.updateTask?.cancel()
@@ -484,8 +768,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                         await activity.update(
                             ActivityContent(
                                 state: state,
-                                staleDate: refreshedStale,
-                                relevanceScore: Self.playingRelevanceScore
+                                staleDate: refreshedStale
                             )
                         )
                     }
@@ -498,15 +781,13 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     public func sendHeartbeat(track: TrackInfo) {
         guard isActivityActive, let activity = currentActivity, let last = lastSentState else { return }
         let nextStale = Date().addingTimeInterval(8)
-        let relevance = last.isPlaying ? Self.playingRelevanceScore : Self.pausedRelevanceScore
         updateTask?.cancel()
         updateTask = Task {
             guard !Task.isCancelled else { return }
             await activity.update(
                 ActivityContent(
                     state: last,
-                    staleDate: nextStale,
-                    relevanceScore: relevance
+                    staleDate: nextStale
                 )
             )
         }
@@ -533,8 +814,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                     await activity.update(
                         ActivityContent(
                             state: state,
-                            staleDate: nil,
-                            relevanceScore: Self.pausedRelevanceScore
+                            staleDate: nil
                         )
                     )
                 }
@@ -556,8 +836,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                     await activity.update(
                         ActivityContent(
                             state: state,
-                            staleDate: nil,
-                            relevanceScore: Self.pausedRelevanceScore
+                            staleDate: nil
                         )
                     )
                 }
@@ -587,8 +866,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                     await activity.update(
                         ActivityContent(
                             state: state,
-                            staleDate: Date().addingTimeInterval(8),
-                            relevanceScore: Self.playingRelevanceScore
+                            staleDate: Date().addingTimeInterval(8)
                         )
                     )
                 }
@@ -685,15 +963,13 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         state.compactStyle = compactStyle.rawValue
         state.compactLine = nil
         lastSentState = state
-        let relevance = state.isPlaying ? Self.playingRelevanceScore : Self.pausedRelevanceScore
         updateTask?.cancel()
         updateTask = Task {
             guard !Task.isCancelled else { return }
             await activity.update(
                 ActivityContent(
                     state: state,
-                    staleDate: Date().addingTimeInterval(8),
-                    relevanceScore: relevance
+                    staleDate: Date().addingTimeInterval(8)
                 )
             )
         }
