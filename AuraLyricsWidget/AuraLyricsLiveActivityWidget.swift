@@ -160,10 +160,10 @@ private struct CompactTrailingLyricsText: View {
             .font(.system(size: isLimitedWidth ? 10.5 : 11.5, weight: .semibold, design: .rounded))
             .foregroundColor(.white)
             .lineLimit(1)
-            .minimumScaleFactor(isLimitedWidth ? 0.5 : 0.6)
+            .minimumScaleFactor(isLimitedWidth ? 0.6 : 0.65)
             .allowsTightening(true)
             .truncationMode(.tail)
-            .padding(.trailing, isLimitedWidth ? 1 : 2)
+            .padding(.trailing, isLimitedWidth ? 2 : 3)
             .transition(.push(from: .bottom))
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
     }

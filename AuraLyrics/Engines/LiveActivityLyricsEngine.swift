@@ -62,35 +62,39 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     private var lastSentState: LyricsActivityAttributes.ContentState?
     private var updateTask: Task<Void, Never>?
     private var compactPagingTask: Task<Void, Never>?
+    private var needsCompactRepaging: Bool = false
     private var pauseTimer: Timer?
     private var currentCachedArtworkPath: String?
     private var lastArtworkTrackKey: ArtworkKey?
     private var didAttemptArtworkWithData: Bool = false
 
-    private static func visualWidth(of character: Character) -> Double {
+    private nonisolated static func visualWidth(of character: Character) -> Double {
         let isWide = character.unicodeScalars.contains { scalar in
             let value = scalar.value
-            return value >= 0x2E80 && !(0xFE00...0xFE0F).contains(value)
+            if (0xFF61...0xFFDC).contains(value) || (0xFE00...0xFE0F).contains(value) || (0xE0100...0xE01EF).contains(value) {
+                return false
+            }
+            return value >= 0x2E80
         }
         return isWide ? 2.0 : 1.0
     }
 
-    private static func visualWidth(of text: Substring) -> Double {
+    private nonisolated static func visualWidth(of text: Substring) -> Double {
         text.reduce(0.0) { $0 + visualWidth(of: $1) }
     }
 
-    private static func isPreferredBreakAfter(_ ch: Character) -> Bool {
-        " ，。、！？,.;!?—/".contains(ch)
+    private nonisolated static func isPreferredBreakAfter(_ ch: Character) -> Bool {
+        "，。、！？,.;!?—/".contains(ch)
     }
 
     /// Splits a lyric line into balanced segments sized for Dynamic Island compact trailing display.
-    public static func paginateForCompactDynamicIsland(
+    public nonisolated static func paginateForCompactDynamicIsland(
         _ text: String,
         maxWeightedUnits: Double,
         maxSegments: Int = 3
     ) -> [String] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, maxWeightedUnits > 0, maxSegments > 1 else {
+        guard !trimmed.isEmpty, maxWeightedUnits > 0, maxWeightedUnits.isFinite, maxSegments > 1 else {
             return [trimmed]
         }
 
@@ -112,8 +116,16 @@ public final class LiveActivityLyricsEngine: ObservableObject {
 
         var start = 0
         for segIndex in 0..<segmentCount {
+            while start < chars.count && chars[start].isWhitespace {
+                start += 1
+            }
+            guard start < chars.count else { break }
+
             let remainingSegments = segmentCount - segIndex
-            if remainingSegments == 1 {
+            let remainingWeight = totalWeight - prefixWeights[start]
+            if remainingSegments == 1
+                || chars.count - start < remainingSegments
+                || remainingWeight <= maxWeightedUnits {
                 let tail = String(chars[start..<chars.count]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !tail.isEmpty {
                     segments.append(tail)
@@ -121,36 +133,52 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                 break
             }
 
-            let remainingWeight = totalWeight - prefixWeights[start]
-            let targetEndWeight = prefixWeights[start] + (remainingWeight / Double(remainingSegments))
-
-            var idealCut = start + 1
-            while idealCut < chars.count - (remainingSegments - 1) && prefixWeights[idealCut] < targetEndWeight {
-                idealCut += 1
-            }
+            let perSegmentTarget = remainingWeight / Double(remainingSegments)
+            let targetEndWeight = prefixWeights[start] + perSegmentTarget
 
             let minCut = start + 1
             let maxCut = chars.count - (remainingSegments - 1)
-            let clampedIdeal = min(max(idealCut, minCut), maxCut)
+            guard minCut <= maxCut else {
+                let tail = String(chars[start..<chars.count]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tail.isEmpty {
+                    segments.append(tail)
+                }
+                break
+            }
 
-            let windowLow = max(minCut, clampedIdeal - 4)
-            let windowHigh = min(maxCut, clampedIdeal + 4)
+            var idealCut = minCut
+            while idealCut < maxCut && prefixWeights[idealCut] < targetEndWeight {
+                idealCut += 1
+            }
 
-            var chosenCut = clampedIdeal
+            let windowLow = max(minCut, idealCut - 4)
+            let windowHigh = min(maxCut, idealCut + 4)
+            let minChunkWeight = min(4.0, perSegmentTarget * 0.45)
+
+            var chosenCut = idealCut
             var bestScore = Double.greatestFiniteMagnitude
             for candidate in windowLow...windowHigh {
                 let prevChar = chars[candidate - 1]
                 let currentChar = chars[candidate]
                 let isWhitespaceBoundary = prevChar.isWhitespace || currentChar.isWhitespace
-                let isPunctuationBoundary = isPreferredBreakAfter(prevChar) && !prevChar.isWhitespace
+                let isPunctuationBoundary = isPreferredBreakAfter(prevChar)
+                let pieceWeight = prefixWeights[candidate] - prefixWeights[start]
+                let tailWeight = totalWeight - prefixWeights[candidate]
                 let dist = abs(prefixWeights[candidate] - targetEndWeight)
-                let score: Double
+
+                var score: Double
                 if isPunctuationBoundary {
-                    score = dist * 0.35
-                } else if isWhitespaceBoundary {
                     score = dist * 0.55
+                } else if isWhitespaceBoundary {
+                    score = dist * 0.65
                 } else {
-                    score = dist + 3.0
+                    score = dist + 2.5
+                }
+                if pieceWeight > maxWeightedUnits {
+                    score += 50.0
+                }
+                if pieceWeight < minChunkWeight || tailWeight < minChunkWeight {
+                    score += 25.0
                 }
                 if score < bestScore {
                     bestScore = score
@@ -163,12 +191,6 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                 segments.append(piece)
             }
             start = chosenCut
-            while start < chars.count && chars[start].isWhitespace {
-                start += 1
-            }
-            if start >= chars.count {
-                break
-            }
         }
 
         return segments.isEmpty ? [trimmed] : segments
@@ -274,12 +296,14 @@ public final class LiveActivityLyricsEngine: ObservableObject {
 
         compactPagingTask?.cancel()
         compactPagingTask = nil
+        needsCompactRepaging = false
 
         // Update existing activity in place to prevent animation flickering.
         if let activity = currentActivity {
             lastSentState = initialContentState
             updateTask?.cancel()
             updateTask = Task {
+                guard !Task.isCancelled else { return }
                 await activity.update(
                     ActivityContent(
                         state: initialContentState,
@@ -363,6 +387,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
 
         // Skip redundant IPC updates if base state payload is unchanged, preserving any active compact paging task.
         if !didRefreshArtwork,
+           !needsCompactRepaging,
            let last = lastSentState,
            last.currentLine == line,
            last.secondaryLine == resolvedSecondary,
@@ -375,13 +400,14 @@ public final class LiveActivityLyricsEngine: ObservableObject {
             return
         }
 
+        needsCompactRepaging = false
         compactPagingTask?.cancel()
         compactPagingTask = nil
 
         let compactBudget = (compactStyle == .textOnly) ? 18.0 : 16.0
         let segments: [String]
-        if isPlaying, let interval = nextLineIntervalSec, interval >= 2.2, !line.isEmpty {
-            let maxSegs = min(3, Int(interval / 1.1))
+        if isPlaying, let interval = nextLineIntervalSec, interval.isFinite, interval >= 2.2, !line.isEmpty {
+            let maxSegs = min(3, max(1, Int(min(interval, 60.0) / 1.1)))
             segments = Self.paginateForCompactDynamicIsland(
                 line,
                 maxWeightedUnits: compactBudget,
@@ -407,13 +433,14 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         lastSentState = updatedState
 
         // Calculate dynamic staleDate based on interval to next lyric line.
-        let delta = nextLineIntervalSec ?? 8.0
-        let staleTimeout = min(max(delta + 2.5, 4.0), 12.0)
+        let safeDelta = (nextLineIntervalSec?.isFinite == true) ? (nextLineIntervalSec ?? 8.0) : 8.0
+        let staleTimeout = min(max(safeDelta + 2.5, 4.0), 12.0)
         let targetStaleDate = Date().addingTimeInterval(staleTimeout)
         let relevance = isPlaying ? Self.playingRelevanceScore : Self.pausedRelevanceScore
 
         updateTask?.cancel()
         updateTask = Task {
+            guard !Task.isCancelled else { return }
             await activity.update(
                 ActivityContent(
                     state: updatedState,
@@ -423,9 +450,9 @@ public final class LiveActivityLyricsEngine: ObservableObject {
             )
         }
 
-        if segments.count > 1, let interval = nextLineIntervalSec {
+        if segments.count > 1, let interval = nextLineIntervalSec, interval.isFinite {
             let activityID = activity.id
-            let remainingBudget = max(0.0, interval - 0.35)
+            let remainingBudget = max(0.0, min(interval, 60.0) - 0.35)
             let segWeights = segments.map { max(1.0, Self.visualWidth(of: $0[...])) }
             let totalSegWeight = segWeights.reduce(0.0, +)
 
@@ -433,8 +460,9 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                 var elapsed = 0.0
                 for idx in 1..<segments.count {
                     let prevFraction = totalSegWeight > 0 ? (segWeights[idx - 1] / totalSegWeight) : (1.0 / Double(segments.count))
-                    let stepDelay = max(0.9, remainingBudget * prevFraction)
-                    guard elapsed + stepDelay <= remainingBudget else {
+                    let rawDelay = max(0.9, remainingBudget * prevFraction)
+                    let stepDelay = min(rawDelay, remainingBudget)
+                    guard stepDelay.isFinite, elapsed + stepDelay <= remainingBudget else {
                         break
                     }
                     elapsed += stepDelay
@@ -449,12 +477,14 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                     }
                     state.compactLine = segments[idx]
                     self.lastSentState = state
+                    let refreshedStale = max(targetStaleDate, Date().addingTimeInterval(4.0))
                     self.updateTask?.cancel()
                     self.updateTask = Task {
+                        guard !Task.isCancelled else { return }
                         await activity.update(
                             ActivityContent(
                                 state: state,
-                                staleDate: targetStaleDate,
+                                staleDate: refreshedStale,
                                 relevanceScore: Self.playingRelevanceScore
                             )
                         )
@@ -471,6 +501,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         let relevance = last.isPlaying ? Self.playingRelevanceScore : Self.pausedRelevanceScore
         updateTask?.cancel()
         updateTask = Task {
+            guard !Task.isCancelled else { return }
             await activity.update(
                 ActivityContent(
                     state: last,
@@ -485,6 +516,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     public func handlePlaybackPaused() {
         compactPagingTask?.cancel()
         compactPagingTask = nil
+        needsCompactRepaging = false
         guard isActivityActive else { return }
 
         switch pausePolicy {
@@ -493,9 +525,11 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         case .keepActiveWithTimeout:
             if var state = lastSentState, let activity = currentActivity {
                 state.isPlaying = false
+                state.compactLine = nil
                 lastSentState = state
                 updateTask?.cancel()
                 updateTask = Task {
+                    guard !Task.isCancelled else { return }
                     await activity.update(
                         ActivityContent(
                             state: state,
@@ -514,9 +548,11 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         case .keepActiveAlways:
             if var state = lastSentState, let activity = currentActivity {
                 state.isPlaying = false
+                state.compactLine = nil
                 lastSentState = state
                 updateTask?.cancel()
                 updateTask = Task {
+                    guard !Task.isCancelled else { return }
                     await activity.update(
                         ActivityContent(
                             state: state,
@@ -542,9 +578,12 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         } else {
             if var state = lastSentState, let activity = currentActivity {
                 state.isPlaying = true
+                state.compactLine = nil
+                needsCompactRepaging = true
                 lastSentState = state
                 updateTask?.cancel()
                 updateTask = Task {
+                    guard !Task.isCancelled else { return }
                     await activity.update(
                         ActivityContent(
                             state: state,
@@ -641,12 +680,15 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     private func triggerStateRefresh() {
         compactPagingTask?.cancel()
         compactPagingTask = nil
+        needsCompactRepaging = true
         guard var state = lastSentState, let activity = currentActivity else { return }
         state.compactStyle = compactStyle.rawValue
+        state.compactLine = nil
         lastSentState = state
         let relevance = state.isPlaying ? Self.playingRelevanceScore : Self.pausedRelevanceScore
         updateTask?.cancel()
         updateTask = Task {
+            guard !Task.isCancelled else { return }
             await activity.update(
                 ActivityContent(
                     state: state,
