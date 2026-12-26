@@ -251,7 +251,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
             var clauseTokens: [SemanticToken] = []
             var cursor = cs
             for (wIdx, wRange) in wordRanges.enumerated() {
-                var tokStart = max(wRange.lowerBound, cursor)
+                var tokStart = min(max(wRange.lowerBound, cursor), ce)
                 var tokEnd = min(wRange.upperBound, ce)
                 if cursor < tokStart {
                     var gapEnd = tokStart
@@ -419,7 +419,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
 
         if let syllables = syllables, !syllables.isEmpty {
             let combined = syllables.map(\.text).joined()
-            if combined == sourceLine {
+            if combined.utf16.elementsEqual(sourceLine.utf16) {
                 var sylRanges: [(startUTF16: Int, endUTF16: Int, timeMs: Int)] = []
                 sylRanges.reserveCapacity(syllables.count)
                 var utf16Cursor = 0
@@ -452,8 +452,13 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                     let currentMs: Int
                     if let currentSec = currentPlaybackTimeSec, currentSec.isFinite {
                         let scaled = (currentSec * 1000.0).rounded()
-                        let clamped = min(max(scaled, Double(Int.min)), Double(Int.max))
-                        currentMs = Int(clamped)
+                        if scaled >= Double(Int.max) {
+                            currentMs = Int.max
+                        } else if scaled <= Double(Int.min) {
+                            currentMs = Int.min
+                        } else {
+                            currentMs = Int(scaled)
+                        }
                     } else {
                         currentMs = baseMs
                     }
@@ -833,7 +838,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     public func handlePlaybackPaused() {
         compactPagingTask?.cancel()
         compactPagingTask = nil
-        needsCompactRepaging = (initialLine?.isEmpty == false)
+        needsCompactRepaging = false
         guard isActivityActive else { return }
 
         switch pausePolicy {
