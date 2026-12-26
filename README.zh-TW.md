@@ -5,14 +5,14 @@
 </p>
 
 <p align="center">
-  <a href="https://auralyrics.dpdns.org"><b>🌐 官方網站</b></a> &nbsp;|&nbsp;
+  <a href="https://auralyrics.ckieking.me"><b>🌐 官方網站</b></a> &nbsp;|&nbsp;
   <a href="README.md">English</a> &nbsp;|&nbsp;
   <b>繁體中文</b>
 </p>
 
 > 專為 iOS 設計的動態歌詞應用程式，支援 Apple Music 播放追蹤、子母畫面 (PiP) 懸浮視窗與動態島即時動態（Live Activity）。
 >
-> 🌐 **官方網站：** [https://auralyrics.dpdns.org](https://auralyrics.dpdns.org)  
+> 🌐 **官方網站：** [https://auralyrics.ckieking.me](https://auralyrics.ckieking.me)  
 > 📦 **社群軟體源（AltDirect 一鍵加入）：**  
 >   - **穩定版本 (AuraLyrics · latest release)：** [一鍵加入軟體源](https://altdirect.app/?url=https://ckieking.github.io/AuraLyrics/apps.json)  
 >   - **每晚建置版 (AuraLyrics(nightly) · latest build)：** [一鍵加入軟體源](https://altdirect.app/?url=https://github.com/ckieking/AuraLyrics/releases/download/nightly/apps-nightly.json)
