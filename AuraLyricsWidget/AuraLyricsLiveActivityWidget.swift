@@ -163,17 +163,11 @@ private struct CompactTrailingLyricsText: View {
     var isLimitedWidth: Bool = false
 
     private var widthTemplate: String {
-        if isLimitedWidth {
-            return "國國國國"
-        }
-        if compactStyle == DynamicIslandCompactStyle.textOnly.rawValue {
-            return "國國國國國國國"
-        }
-        return "國國國國國國"
+        isLimitedWidth ? "國國國國" : "國國國國國"
     }
 
     var body: some View {
-        let font = Font.system(size: isLimitedWidth ? 10.5 : 11.5, weight: .semibold, design: .rounded)
+        let font = Font.system(size: isLimitedWidth ? 10.0 : 10.5, weight: .semibold, design: .rounded)
         Text(widthTemplate)
             .font(font)
             .lineLimit(1)
@@ -185,10 +179,11 @@ private struct CompactTrailingLyricsText: View {
                     .font(font)
                     .foregroundColor(.white)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .allowsTightening(true)
                     .truncationMode(.tail)
-                    .transition(.push(from: .bottom))
-                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.18), value: currentLine)
             }
             .clipped()
             .padding(.trailing, isLimitedWidth ? 2 : 3)

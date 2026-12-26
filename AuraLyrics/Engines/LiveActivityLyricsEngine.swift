@@ -100,6 +100,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         }
         if isWide { return 2.0 }
         if "ilI1'.,:;!|() ".contains(character) { return 0.6 }
+        if "mw".contains(character) { return 1.35 }
         if character.isASCII && character.isUppercase { return 1.2 }
         if "@#%&".contains(character) { return 1.2 }
         return 1.0
@@ -180,7 +181,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     public nonisolated static func splitForCompactDynamicIsland(
         _ text: String,
         maxWeightedUnits: Double,
-        maxSegments: Int = 4
+        maxSegments: Int = 5
     ) -> [CompactLyricSegment] {
         guard let full = makeTrimmedSegment(in: text, from: text.startIndex, to: text.endIndex) else {
             return [CompactLyricSegment(text: "", startUTF16: 0, endUTF16: 0, visualWeight: 0)]
@@ -400,7 +401,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     public nonisolated static func paginateForCompactDynamicIsland(
         _ text: String,
         maxWeightedUnits: Double,
-        maxSegments: Int = 4
+        maxSegments: Int = 5
     ) -> [String] {
         splitForCompactDynamicIsland(text, maxWeightedUnits: maxWeightedUnits, maxSegments: maxSegments).map(\.text)
     }
@@ -723,17 +724,17 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         compactPagingTask?.cancel()
         compactPagingTask = nil
 
-        let compactBudget = (compactStyle == .textOnly) ? 14.0 : 12.0
+        let compactBudget = 9.5
         let segments: [CompactLyricSegment]
         if isPlaying && !line.isEmpty {
             if let syllables = syllables, !syllables.isEmpty {
                 segments = Self.splitForCompactDynamicIsland(
                     line,
                     maxWeightedUnits: compactBudget,
-                    maxSegments: 4
+                    maxSegments: 5
                 )
-            } else if let interval = nextLineIntervalSec, interval.isFinite, interval >= 2.0 {
-                let maxSegs = min(4, max(1, Int(min(interval, 60.0) / 0.95)))
+            } else if let interval = nextLineIntervalSec, interval.isFinite, interval >= 1.6 {
+                let maxSegs = min(5, max(1, Int(min(interval, 60.0) / 0.8)))
                 segments = Self.splitForCompactDynamicIsland(
                     line,
                     maxWeightedUnits: compactBudget,
