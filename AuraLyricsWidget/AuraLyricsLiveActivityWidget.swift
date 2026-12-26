@@ -174,24 +174,24 @@ private struct CompactTrailingLyricsText: View {
 
     var body: some View {
         let font = Font.system(size: isLimitedWidth ? 10.5 : 11.5, weight: .semibold, design: .rounded)
-        ZStack(alignment: .leading) {
-            Text(widthTemplate)
-                .font(font)
-                .lineLimit(1)
-                .hidden()
-                .accessibilityHidden(true)
-
-            Text(currentLine)
-                .id(currentLine)
-                .font(font)
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .allowsTightening(true)
-                .truncationMode(.tail)
-                .transition(.push(from: .bottom))
-                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
-        }
-        .padding(.trailing, isLimitedWidth ? 2 : 3)
+        Text(widthTemplate)
+            .font(font)
+            .lineLimit(1)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay(alignment: .leading) {
+                Text(currentLine)
+                    .id(currentLine)
+                    .font(font)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .allowsTightening(true)
+                    .truncationMode(.tail)
+                    .transition(.push(from: .bottom))
+                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
+            }
+            .clipped()
+            .padding(.trailing, isLimitedWidth ? 2 : 3)
     }
 }
 
