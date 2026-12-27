@@ -5,14 +5,14 @@
 </p>
 
 <p align="center">
-  <a href="https://auralyrics.dpdns.org"><b>🌐 Website</b></a> &nbsp;|&nbsp;
+  <a href="https://auralyrics.ckieking.me"><b>🌐 Website</b></a> &nbsp;|&nbsp;
   <b>English</b> &nbsp;|&nbsp;
   <a href="README.zh-TW.md">繁體中文</a>
 </p>
 
 > A dynamic lyrics application designed for iOS, supporting Apple Music tracking, Picture-in-Picture (PiP) floating window, and Dynamic Island Live Activities.
 > 
-> 🌐 **Website:** [https://auralyrics.dpdns.org](https://auralyrics.dpdns.org)  
+> 🌐 **Website:** [https://auralyrics.ckieking.me](https://auralyrics.ckieking.me)  
 > 📦 **Community Source (One-Click via AltDirect):**  
 >   - **Stable Version (AuraLyrics · latest release):** [Add Source](https://altdirect.app/?url=https://ckieking.github.io/AuraLyrics/apps.json)  
 >   - **Nightly Build (AuraLyrics(nightly) · latest build):** [Add Source](https://altdirect.app/?url=https://github.com/ckieking/AuraLyrics/releases/download/nightly/apps-nightly.json)
