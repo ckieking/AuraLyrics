@@ -77,8 +77,7 @@ public struct AuraLyricsLiveActivityWidget: Widget {
             } compactTrailing: {
                 // Compact trailing presentation with fixed typography and locked pill width.
                 CompactTrailingView(
-                    currentLine: context.isStale ? String(localized: "已暫停") : context.state.effectiveCompactLine,
-                    compactStyle: context.state.compactStyle
+                    currentLine: context.isStale ? String(localized: "已暫停") : context.state.effectiveCompactLine
                 )
             } minimal: {
                 // Minimal presentation.
@@ -131,13 +130,12 @@ struct CompactLeadingView: View {
 // MARK: - Compact Trailing View
 struct CompactTrailingView: View {
     let currentLine: String
-    let compactStyle: String
 
     var body: some View {
         if #available(iOS 27.0, *) {
-            CompactTrailingAdaptiveView(currentLine: currentLine, compactStyle: compactStyle)
+            CompactTrailingAdaptiveView(currentLine: currentLine)
         } else {
-            CompactTrailingLyricsText(currentLine: currentLine, compactStyle: compactStyle)
+            CompactTrailingLyricsText(currentLine: currentLine)
         }
     }
 }
@@ -146,12 +144,10 @@ struct CompactTrailingView: View {
 private struct CompactTrailingAdaptiveView: View {
     @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
     let currentLine: String
-    let compactStyle: String
 
     var body: some View {
         CompactTrailingLyricsText(
             currentLine: currentLine,
-            compactStyle: compactStyle,
             isLimitedWidth: isLimitedInWidth
         )
     }
@@ -159,11 +155,10 @@ private struct CompactTrailingAdaptiveView: View {
 
 private struct CompactTrailingLyricsText: View {
     let currentLine: String
-    let compactStyle: String
     var isLimitedWidth: Bool = false
 
     private var widthTemplate: String {
-        isLimitedWidth ? "國國國國" : "國國國國國"
+        String(repeating: "\u{3000}", count: isLimitedWidth ? 4 : 5)
     }
 
     var body: some View {
@@ -183,8 +178,8 @@ private struct CompactTrailingLyricsText: View {
                     .allowsTightening(true)
                     .truncationMode(.tail)
                     .transition(.opacity)
-                    .animation(.easeInOut(duration: 0.18), value: currentLine)
             }
+            .animation(.easeInOut(duration: 0.18), value: currentLine)
             .clipped()
             .padding(.trailing, isLimitedWidth ? 2 : 3)
     }

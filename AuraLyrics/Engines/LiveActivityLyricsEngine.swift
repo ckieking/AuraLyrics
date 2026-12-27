@@ -100,7 +100,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         }
         if isWide { return 2.0 }
         if "ilI1'.,:;!|() ".contains(character) { return 0.6 }
-        if "mw".contains(character) { return 1.35 }
+        if "mwMW".contains(character) { return 1.35 }
         if character.isASCII && character.isUppercase { return 1.2 }
         if "@#%&".contains(character) { return 1.2 }
         return 1.0
@@ -181,7 +181,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     public nonisolated static func splitForCompactDynamicIsland(
         _ text: String,
         maxWeightedUnits: Double,
-        maxSegments: Int = 5
+        maxSegments: Int = 6
     ) -> [CompactLyricSegment] {
         guard let full = makeTrimmedSegment(in: text, from: text.startIndex, to: text.endIndex) else {
             return [CompactLyricSegment(text: "", startUTF16: 0, endUTF16: 0, visualWeight: 0)]
@@ -328,68 +328,105 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         let maxK = min(maxSegments, n)
         let effectiveCap = max(maxWeightedUnits, (full.visualWeight / Double(maxK)) * 1.05)
 
-        var kTarget = maxK
+        var kMin = maxK
         for candidateK in 2...maxK {
             if full.visualWeight <= effectiveCap * Double(candidateK) {
-                kTarget = candidateK
+                kMin = candidateK
                 break
             }
         }
-        let idealWidth = full.visualWeight / Double(kTarget)
-        let minChunkWeight = min(3.5, idealWidth * 0.45)
 
-        // 4. DP minimum-raggedness partitioning into exactly kTarget segments (O(k * n^2) time, O(n) width storage).
+        // 4. DP minimum-raggedness partitioning over candidateK in kMin...maxK, stopping on first zero-overflow split.
         let inf = Double.infinity
-        var dp = [[Double]](repeating: [Double](repeating: inf, count: n + 1), count: kTarget + 1)
-        var parent = [[Int]](repeating: [Int](repeating: 0, count: n + 1), count: kTarget + 1)
-        dp[0][0] = 0.0
+        var bestRanges: [(Int, Int)] = []
+        var bestOverflowCount = Int.max
+        var bestMaxSegWidth = inf
+        var bestTotalCost = inf
 
-        for k in 1...kTarget {
-            let minJ = k
-            let maxJ = n - (kTarget - k)
-            guard minJ <= maxJ else { continue }
-            for j in minJ...maxJ {
-                let minI = k - 1
-                let maxI = j - 1
-                for i in minI...maxI {
-                    let prevCost = dp[k - 1][i]
-                    guard prevCost.isFinite else { continue }
-                    let segWidth = utf16Prefix[tokens[j - 1].endUTF16] - utf16Prefix[tokens[i].startUTF16]
-                    let diff = segWidth - idealWidth
-                    var cost = diff * diff
-                    if segWidth > effectiveCap {
-                        cost += 400.0
-                    }
-                    if segWidth < minChunkWeight {
-                        cost += 60.0
-                    }
-                    if tokens[j - 1].endsWithPunctuation {
-                        cost -= 4.0
-                    }
-                    let totalCost = prevCost + cost
-                    if totalCost < dp[k][j] {
-                        dp[k][j] = totalCost
-                        parent[k][j] = i
+        for candidateK in kMin...maxK {
+            let idealWidth = full.visualWeight / Double(candidateK)
+            let minChunkWeight = min(3.5, idealWidth * 0.45)
+
+            var dp = [[Double]](repeating: [Double](repeating: inf, count: n + 1), count: candidateK + 1)
+            var parent = [[Int]](repeating: [Int](repeating: 0, count: n + 1), count: candidateK + 1)
+            dp[0][0] = 0.0
+
+            for k in 1...candidateK {
+                let minJ = k
+                let maxJ = n - (candidateK - k)
+                guard minJ <= maxJ else { continue }
+                for j in minJ...maxJ {
+                    let minI = k - 1
+                    let maxI = j - 1
+                    for i in minI...maxI {
+                        let prevCost = dp[k - 1][i]
+                        guard prevCost.isFinite else { continue }
+                        let segWidth = utf16Prefix[tokens[j - 1].endUTF16] - utf16Prefix[tokens[i].startUTF16]
+                        let diff = segWidth - idealWidth
+                        var cost = diff * diff
+                        if segWidth > effectiveCap {
+                            cost += 400.0
+                        }
+                        if segWidth < minChunkWeight {
+                            cost += 60.0
+                        }
+                        if tokens[j - 1].endsWithPunctuation {
+                            cost -= 4.0
+                        }
+                        let totalCost = prevCost + cost
+                        if totalCost < dp[k][j] {
+                            dp[k][j] = totalCost
+                            parent[k][j] = i
+                        }
                     }
                 }
             }
+
+            let finalCost = dp[candidateK][n]
+            guard finalCost.isFinite else { continue }
+
+            var ranges: [(Int, Int)] = []
+            ranges.reserveCapacity(candidateK)
+            var curJ = n
+            for k in stride(from: candidateK, through: 1, by: -1) {
+                let curI = parent[k][curJ]
+                ranges.append((curI, curJ))
+                curJ = curI
+            }
+            ranges.reverse()
+
+            var overflowCount = 0
+            var maxSegWidth = 0.0
+            for (i, j) in ranges {
+                let segWidth = utf16Prefix[tokens[j - 1].endUTF16] - utf16Prefix[tokens[i].startUTF16]
+                if segWidth > effectiveCap {
+                    overflowCount += 1
+                }
+                if segWidth > maxSegWidth {
+                    maxSegWidth = segWidth
+                }
+            }
+
+            let isBetter = overflowCount < bestOverflowCount
+                || (overflowCount == bestOverflowCount && maxSegWidth < bestMaxSegWidth - 1e-6)
+                || (overflowCount == bestOverflowCount && abs(maxSegWidth - bestMaxSegWidth) <= 1e-6 && finalCost < bestTotalCost)
+            if isBetter {
+                bestRanges = ranges
+                bestOverflowCount = overflowCount
+                bestMaxSegWidth = maxSegWidth
+                bestTotalCost = finalCost
+            }
+
+            if overflowCount == 0 {
+                break
+            }
         }
 
-        guard dp[kTarget][n].isFinite else { return [full] }
-
-        var ranges: [(Int, Int)] = []
-        ranges.reserveCapacity(kTarget)
-        var curJ = n
-        for k in stride(from: kTarget, through: 1, by: -1) {
-            let curI = parent[k][curJ]
-            ranges.append((curI, curJ))
-            curJ = curI
-        }
-        ranges.reverse()
+        guard !bestRanges.isEmpty else { return [full] }
 
         var segments: [CompactLyricSegment] = []
-        segments.reserveCapacity(ranges.count)
-        for (i, j) in ranges {
+        segments.reserveCapacity(bestRanges.count)
+        for (i, j) in bestRanges {
             if let seg = makeTrimmedSegment(in: text, from: tokens[i].startIndex, to: tokens[j - 1].endIndex) {
                 segments.append(seg)
             }
@@ -401,7 +438,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
     public nonisolated static func paginateForCompactDynamicIsland(
         _ text: String,
         maxWeightedUnits: Double,
-        maxSegments: Int = 5
+        maxSegments: Int = 6
     ) -> [String] {
         splitForCompactDynamicIsland(text, maxWeightedUnits: maxWeightedUnits, maxSegments: maxSegments).map(\.text)
     }
@@ -731,10 +768,10 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                 segments = Self.splitForCompactDynamicIsland(
                     line,
                     maxWeightedUnits: compactBudget,
-                    maxSegments: 5
+                    maxSegments: 6
                 )
-            } else if let interval = nextLineIntervalSec, interval.isFinite, interval >= 1.6 {
-                let maxSegs = min(5, max(1, Int(min(interval, 60.0) / 0.8)))
+            } else if let interval = nextLineIntervalSec, interval.isFinite, interval >= 1.4 {
+                let maxSegs = min(6, max(1, Int((min(interval, 60.0) + 1e-9) / 0.7)))
                 segments = Self.splitForCompactDynamicIsland(
                     line,
                     maxWeightedUnits: compactBudget,
