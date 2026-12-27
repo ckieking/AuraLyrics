@@ -4,6 +4,13 @@ import UIKit
 @main
 struct AuraLyricsApp: App {
     init() {
+        #if DEBUG
+        if UITestHarness.isActive {
+            UITestHarness.shared.configureOnLaunch()
+            return
+        }
+        #endif
+
         // 1. Detect runtime environment (LiveContainer vs standalone sideload).
         RuntimeEnvironmentDetector.shared.detectEnvironment()
 
@@ -38,8 +45,20 @@ struct AuraLyricsApp: App {
             MainTabView()
                 .tint(.pink) // App accent tint color.
                 .onAppear {
+                    #if DEBUG
+                    if UITestHarness.isActive {
+                        return
+                    }
+                    #endif
                     BackgroundKeepAliveManager.shared.refreshKeepAliveMode()
                 }
+                #if DEBUG
+                .overlay(alignment: .bottom) {
+                    if UITestHarness.isActive {
+                        UITestOverlayView()
+                    }
+                }
+                #endif
         }
     }
 }

@@ -1,0 +1,362 @@
+name: iOS UI Visual Verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_filter:
+        description: "Test target/class/method filter (e.g. AuraLyricsUITests/DynamicIslandTests)"
+        required: false
+        default: "AuraLyricsUITests/DynamicIslandTests"
+        type: string
+      device:
+        description: "Simulator device name (falls back to newest available iPhone Pro if missing)"
+        required: false
+        default: "iPhone 16 Pro"
+        type: string
+      appearance:
+        description: "Simulator appearance"
+        required: false
+        default: "dark"
+        type: choice
+        options:
+          - dark
+          - light
+      record_video:
+        description: "Record Simulator video (MP4) during test execution"
+        required: false
+        default: true
+        type: boolean
+      custom_scenario:
+        description: "Scenario name for testCustomScenario"
+        required: false
+        default: ""
+        type: string
+      custom_lyric:
+        description: "Override primary lyric text"
+        required: false
+        default: ""
+        type: string
+      custom_secondary:
+        description: "Override secondary lyric text"
+        required: false
+        default: ""
+        type: string
+      custom_track:
+        description: "Override track title"
+        required: false
+        default: ""
+        type: string
+      custom_artist:
+        description: "Override artist name"
+        required: false
+        default: ""
+        type: string
+      compact_style:
+        description: "Override compact style"
+        required: false
+        default: ""
+        type: choice
+        options:
+          - ""
+          - artworkAndText
+          - iconAndText
+          - textOnly
+      retention_days:
+        description: "Artifact retention days"
+        required: false
+        default: 7
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v5
+
+      - name: Select Xcode and Prepare Folders
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          mkdir -p artifacts/screenshots artifacts/logs
+
+      - name: Install XcodeGen and Generate Project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Resolve and Boot Simulator
+        env:
+          REQUESTED_DEVICE: ${{ inputs.device }}
+          APPEARANCE: ${{ inputs.appearance }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import re
+          import subprocess
+
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"],
+              text=True,
+          )
+          data = json.loads(raw)
+          requested = os.environ.get("REQUESTED_DEVICE", "iPhone 16 Pro").strip()
+
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              version_nums = tuple(int(x) for x in re.findall(r"\d+", runtime))
+              for dev in devices:
+                  if not dev.get("isAvailable", False):
+                      continue
+                  name = dev.get("name", "")
+                  if "iPhone" not in name:
+                      continue
+                  candidates.append((version_nums, runtime, name, dev["udid"]))
+
+          if not candidates:
+              raise RuntimeError("No available iOS iPhone simulators found on this runner.")
+
+          exact = [c for c in candidates if c[2] == requested]
+          if exact:
+              exact.sort(key=lambda x: x[0], reverse=True)
+              chosen = exact[0]
+          else:
+              pros = [c for c in candidates if "Pro" in c[2]]
+              pool = pros if pros else candidates
+              pool.sort(key=lambda x: (x[0], x[2]), reverse=True)
+              chosen = pool[0]
+              print(f"Requested device '{requested}' not found; falling back to '{chosen[2]}' ({chosen[1]})")
+
+          version_nums, runtime, name, udid = chosen
+          print(f"Selected simulator: {name} | {runtime} | {udid}")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"SIM_UDID={udid}\n")
+              env_file.write(f"SIM_NAME={name}\n")
+              env_file.write(f"SIM_RUNTIME={runtime}\n")
+          EOF
+
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          xcrun simctl ui "$SIM_UDID" appearance "$APPEARANCE" || true
+
+          {
+            echo "git_sha=${{ github.sha }}"
+            echo "git_ref=${{ github.ref }}"
+            echo "simulator_name=${SIM_NAME}"
+            echo "simulator_runtime=${SIM_RUNTIME}"
+            echo "simulator_udid=${SIM_UDID}"
+            echo "appearance=${APPEARANCE}"
+            echo "test_filter=${{ inputs.test_filter }}"
+            echo "record_video=${{ inputs.record_video }}"
+            echo "xcode_version=$(xcodebuild -version | tr '\n' ' ')"
+          } > artifacts/metadata.txt
+
+      - name: Build App and UI Tests for Simulator
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project AuraLyrics.xcodeproj \
+            -scheme AuraLyrics \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee artifacts/logs/xcodebuild_build.log
+
+      - name: Run UI Tests with Video and Log Capture
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+          RECORD_VIDEO: ${{ inputs.record_video }}
+          APPEARANCE: ${{ inputs.appearance }}
+          CUSTOM_SCENARIO: ${{ inputs.custom_scenario }}
+          CUSTOM_LYRIC: ${{ inputs.custom_lyric }}
+          CUSTOM_SECONDARY: ${{ inputs.custom_secondary }}
+          CUSTOM_TRACK: ${{ inputs.custom_track }}
+          CUSTOM_ARTIST: ${{ inputs.custom_artist }}
+          COMPACT_STYLE: ${{ inputs.compact_style }}
+        run: |
+          set -u
+          set -o pipefail
+
+          REC_PID=""
+          LOG_PID=""
+
+          cleanup() {
+            if [ -n "$REC_PID" ] && kill -0 "$REC_PID" 2>/dev/null; then
+              echo "Stopping video recording (PID $REC_PID)..."
+              kill -INT "$REC_PID" 2>/dev/null || true
+              for _ in $(seq 1 15); do
+                if ! kill -0 "$REC_PID" 2>/dev/null; then
+                  break
+                fi
+                sleep 1
+              done
+              wait "$REC_PID" 2>/dev/null || true
+            fi
+            if [ -n "$LOG_PID" ] && kill -0 "$LOG_PID" 2>/dev/null; then
+              kill "$LOG_PID" 2>/dev/null || true
+              wait "$LOG_PID" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          xcrun simctl spawn "$SIM_UDID" log stream \
+            --style compact \
+            --level info \
+            --predicate 'process CONTAINS "AuraLyrics" OR process == "chronod" OR process == "liveactivitiesd"' \
+            > artifacts/logs/syslog.txt 2>&1 &
+          LOG_PID=$!
+
+          if [ "$RECORD_VIDEO" = "true" ]; then
+            xcrun simctl io "$SIM_UDID" recordVideo \
+              --codec=h264 \
+              --force \
+              artifacts/video.mp4 \
+              > artifacts/logs/record_video.log 2>&1 &
+            REC_PID=$!
+            sleep 1
+          fi
+
+          if [ "$APPEARANCE" = "light" ]; then
+            export TEST_RUNNER_UI_TEST_IS_LIGHT="1"
+          else
+            export TEST_RUNNER_UI_TEST_IS_LIGHT="0"
+          fi
+          [ -n "$CUSTOM_SCENARIO" ] && export TEST_RUNNER_UI_TEST_CUSTOM_SCENARIO="$CUSTOM_SCENARIO"
+          [ -n "$CUSTOM_LYRIC" ] && export TEST_RUNNER_UI_TEST_LYRIC="$CUSTOM_LYRIC"
+          [ -n "$CUSTOM_SECONDARY" ] && export TEST_RUNNER_UI_TEST_SECONDARY="$CUSTOM_SECONDARY"
+          [ -n "$CUSTOM_TRACK" ] && export TEST_RUNNER_UI_TEST_TRACK="$CUSTOM_TRACK"
+          [ -n "$CUSTOM_ARTIST" ] && export TEST_RUNNER_UI_TEST_ARTIST="$CUSTOM_ARTIST"
+          [ -n "$COMPACT_STYLE" ] && export TEST_RUNNER_UI_TEST_COMPACT_STYLE="$COMPACT_STYLE"
+
+          TEST_ARGS=(
+            test-without-building
+            -project AuraLyrics.xcodeproj
+            -scheme AuraLyrics
+            -destination "platform=iOS Simulator,id=${SIM_UDID}"
+            -derivedDataPath build/DerivedData
+            -resultBundlePath artifacts/TestResults.xcresult
+          )
+          if [ -n "$TEST_FILTER" ]; then
+            IFS=',' read -ra FILTERS <<< "$TEST_FILTER"
+            for filter in "${FILTERS[@]}"; do
+              trimmed="$(echo "$filter" | xargs)"
+              if [ -n "$trimmed" ]; then
+                TEST_ARGS+=("-only-testing:${trimmed}")
+              fi
+            done
+          fi
+
+          xcodebuild "${TEST_ARGS[@]}" 2>&1 | tee artifacts/logs/xcodebuild_test.log
+          TEST_EXIT=${PIPESTATUS[0]}
+
+          # Allow trailing frames to flush into the recording before SIGINT.
+          sleep 1
+          exit "$TEST_EXIT"
+
+      - name: Export Screenshots from TestResults
+        if: always()
+        run: |
+          if [ ! -d "artifacts/TestResults.xcresult" ]; then
+            echo "No TestResults.xcresult found; skipping screenshot export."
+            exit 0
+          fi
+
+          mkdir -p artifacts/raw_attachments artifacts/screenshots
+
+          if xcrun xcresulttool export attachments \
+            --path artifacts/TestResults.xcresult \
+            --output-path artifacts/raw_attachments; then
+            echo "Exported attachments via xcresulttool export attachments"
+          else
+            echo "xcresulttool export attachments failed or returned non-zero"
+          fi
+
+          python3 - << 'EOF'
+          import json
+          import os
+          import re
+          import shutil
+          from pathlib import Path
+
+          raw_dir = Path("artifacts/raw_attachments")
+          out_dir = Path("artifacts/screenshots")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          def safe_name(name: str) -> str:
+              cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_")
+              return cleaned or "screenshot"
+
+          manifest_path = raw_dir / "manifest.json"
+          copied = 0
+          if manifest_path.exists():
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  manifest = json.load(f)
+
+              entries = manifest if isinstance(manifest, list) else manifest.get("attachments", [])
+              for group in entries:
+                  attachments = group.get("attachments", [group]) if isinstance(group, dict) else []
+                  for att in attachments:
+                      if not isinstance(att, dict):
+                          continue
+                      exported = att.get("exportedFileName")
+                      suggested = att.get("suggestedHumanReadableName") or exported or f"shot_{copied + 1}"
+                      if not exported:
+                          continue
+                      src = raw_dir / exported
+                      if not src.exists():
+                          continue
+                      ext = src.suffix or ".png"
+                      base = safe_name(suggested)
+                      if base.endswith(ext):
+                          target_name = base
+                      else:
+                          target_name = f"{base}{ext}"
+                      dst = out_dir / target_name
+                      idx = 2
+                      while dst.exists():
+                          stem = target_name[: -len(ext)] if ext else target_name
+                          dst = out_dir / f"{stem}_{idx}{ext}"
+                          idx += 1
+                      shutil.copy2(src, dst)
+                      copied += 1
+
+          if copied == 0:
+              for src in sorted(raw_dir.rglob("*.png")):
+                  shutil.copy2(src, out_dir / src.name)
+                  copied += 1
+
+          print(f"Prepared {copied} screenshot(s) in {out_dir}")
+          for p in sorted(out_dir.iterdir()):
+              print(f"  - {p.name} ({p.stat().st_size} bytes)")
+          EOF
+
+          rm -rf artifacts/raw_attachments
+
+      - name: Summarize Artifacts
+        if: always()
+        run: |
+          echo "=== Artifacts Inventory ==="
+          find artifacts -maxdepth 3 -ls || true
+          echo "=== Harness Log Lines ==="
+          grep -E "UITestHarness|ERROR|Activity started|Cycled|Advanced" artifacts/logs/syslog.txt artifacts/logs/xcodebuild_test.log 2>/dev/null | head -n 80 || true
+
+      - name: Upload Verification Artifacts
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-ui-verify-${{ github.run_number }}
+          path: artifacts/
+          retention-days: ${{ inputs.retention_days }}

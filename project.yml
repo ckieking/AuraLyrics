@@ -48,3 +48,30 @@ targets:
       GENERATE_INFOPLIST_FILE: NO
       MARKETING_VERSION: "0.11.0"
       CURRENT_PROJECT_VERSION: "1"
+
+  AuraLyricsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: AuraLyricsUITests
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.auralyrics.app.uitests
+      GENERATE_INFOPLIST_FILE: YES
+      TEST_TARGET_NAME: AuraLyrics
+      TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - target: AuraLyrics
+
+schemes:
+  AuraLyrics:
+    build:
+      targets:
+        AuraLyrics: all
+        AuraLyricsWidget: all
+        AuraLyricsUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - AuraLyricsUITests
+    archive:
+      config: Release
