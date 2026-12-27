@@ -761,35 +761,34 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         compactPagingTask?.cancel()
         compactPagingTask = nil
 
-        let compactBudget = 9.5
+        let compactBudget = 8.0
         let alignedSyllables: [LyricSyllable]?
-        if let syllables = syllables,
-           !syllables.isEmpty,
-           syllables.map(\.text).joined().utf16.elementsEqual(line.utf16) {
-            alignedSyllables = syllables
-        } else {
-            alignedSyllables = nil
-        }
-
         let segments: [CompactLyricSegment]
         if isPlaying && !line.isEmpty {
-            if alignedSyllables != nil {
+            if let syllables = syllables,
+               !syllables.isEmpty,
+               syllables.map(\.text).joined().utf16.elementsEqual(line.utf16) {
+                alignedSyllables = syllables
                 segments = Self.splitForCompactDynamicIsland(
                     line,
                     maxWeightedUnits: compactBudget,
                     maxSegments: 6
                 )
-            } else if let interval = nextLineIntervalSec, interval.isFinite, interval >= 1.4 {
-                let maxSegs = min(6, max(1, Int((min(interval, 60.0) + 1e-9) / 0.7)))
-                segments = Self.splitForCompactDynamicIsland(
-                    line,
-                    maxWeightedUnits: compactBudget,
-                    maxSegments: maxSegs
-                )
             } else {
-                segments = []
+                alignedSyllables = nil
+                if let interval = nextLineIntervalSec, interval.isFinite, interval >= 1.4 {
+                    let maxSegs = min(6, max(1, Int((min(interval, 60.0) + 1e-9) / 0.7)))
+                    segments = Self.splitForCompactDynamicIsland(
+                        line,
+                        maxWeightedUnits: compactBudget,
+                        maxSegments: maxSegs
+                    )
+                } else {
+                    segments = []
+                }
             }
         } else {
+            alignedSyllables = nil
             segments = []
         }
 
