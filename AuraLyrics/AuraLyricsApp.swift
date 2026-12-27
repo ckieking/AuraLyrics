@@ -54,7 +54,7 @@ struct AuraLyricsApp: App {
                 }
                 #if DEBUG
                 .overlay(alignment: .bottom) {
-                    if UITestHarness.isActive {
+                    if UITestHarness.isActive && UITestHarness.shared.showsOverlay {
                         UITestOverlayView()
                     }
                 }

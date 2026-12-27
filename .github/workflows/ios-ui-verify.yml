@@ -95,6 +95,10 @@ jobs:
         env:
           REQUESTED_DEVICE: ${{ inputs.device }}
           APPEARANCE: ${{ inputs.appearance }}
+          GIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref }}
+          TEST_FILTER: ${{ inputs.test_filter }}
+          RECORD_VIDEO: ${{ inputs.record_video }}
         run: |
           python3 - << 'EOF'
           import json
@@ -150,14 +154,14 @@ jobs:
           xcrun simctl ui "$SIM_UDID" appearance "$APPEARANCE" || true
 
           {
-            echo "git_sha=${{ github.sha }}"
-            echo "git_ref=${{ github.ref }}"
+            echo "git_sha=${GIT_SHA}"
+            echo "git_ref=${GIT_REF}"
             echo "simulator_name=${SIM_NAME}"
             echo "simulator_runtime=${SIM_RUNTIME}"
             echo "simulator_udid=${SIM_UDID}"
             echo "appearance=${APPEARANCE}"
-            echo "test_filter=${{ inputs.test_filter }}"
-            echo "record_video=${{ inputs.record_video }}"
+            echo "test_filter=${TEST_FILTER}"
+            echo "record_video=${RECORD_VIDEO}"
             echo "xcode_version=$(xcodebuild -version | tr '\n' ' ')"
           } > artifacts/metadata.txt
 
@@ -203,6 +207,15 @@ jobs:
                 fi
                 sleep 1
               done
+              if kill -0 "$REC_PID" 2>/dev/null; then
+                echo "Video recording did not stop on SIGINT; sending SIGTERM..."
+                kill -TERM "$REC_PID" 2>/dev/null || true
+                sleep 3
+              fi
+              if kill -0 "$REC_PID" 2>/dev/null; then
+                echo "Video recording still alive; sending SIGKILL..."
+                kill -KILL "$REC_PID" 2>/dev/null || true
+              fi
               wait "$REC_PID" 2>/dev/null || true
             fi
             if [ -n "$LOG_PID" ] && kill -0 "$LOG_PID" 2>/dev/null; then
@@ -252,7 +265,8 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             IFS=',' read -ra FILTERS <<< "$TEST_FILTER"
             for filter in "${FILTERS[@]}"; do
-              trimmed="$(echo "$filter" | xargs)"
+              trimmed="${filter#"${filter%%[![:space:]]*}"}"
+              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
               if [ -n "$trimmed" ]; then
                 TEST_ARGS+=("-only-testing:${trimmed}")
               fi

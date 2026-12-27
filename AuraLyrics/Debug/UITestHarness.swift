@@ -19,9 +19,14 @@ public final class UITestHarness: ObservableObject {
     @Published public private(set) var errorMessage: String = ""
     @Published public private(set) var stepIndex: Int = 0
 
+    public var showsOverlay: Bool {
+        scenario.hasPrefix("dynamic_island_")
+    }
+
     private var currentActivity: Activity<LyricsActivityAttributes>?
+    private var launchTask: Task<Void, Never>?
     private var cyclingTask: Task<Void, Never>?
-    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private let backgroundTaskToken = BackgroundTaskToken()
     private var steps: [LyricsActivityAttributes.ContentState] = []
     private var activeAlbumTitle: String = "UI Test Album"
     private var activeTotalDuration: Double = 240.0
@@ -44,8 +49,10 @@ public final class UITestHarness: ObservableObject {
 
         let isLight = env["UI_TEST_IS_LIGHT"] == "1"
         let artworkPath = ensureSampleArtwork()
-        let defaultCompact = env["UI_TEST_COMPACT_STYLE"]
-            ?? DynamicIslandCompactStyle.artworkAndText.rawValue
+        let rawCompact = env["UI_TEST_COMPACT_STYLE"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let defaultCompact = rawCompact.isEmpty
+            ? DynamicIslandCompactStyle.artworkAndText.rawValue
+            : rawCompact
 
         steps = buildSteps(
             for: scenario,
@@ -64,9 +71,13 @@ public final class UITestHarness: ObservableObject {
         let markStale = (scenario == "dynamic_island_stale")
         let cycleInterval = Double(env["UI_TEST_STEP_INTERVAL"] ?? "2.2") ?? 2.2
 
-        Task { @MainActor in
+        launchTask?.cancel()
+        launchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             await self.endAllExistingActivities()
+            guard !Task.isCancelled else { return }
             await self.startActivity(initialState: initialState, markStale: markStale)
+            guard !Task.isCancelled, self.currentActivity != nil else { return }
 
             if self.scenario == "dynamic_island_cycling", self.steps.count > 1 {
                 self.startCycling(intervalSeconds: cycleInterval)
@@ -76,22 +87,27 @@ public final class UITestHarness: ObservableObject {
 
     public func advanceStep() {
         guard let activity = currentActivity, !steps.isEmpty else { return }
-        stepIndex = (stepIndex + 1) % steps.count
-        let nextState = steps[stepIndex]
-        Task { @MainActor in
+        let targetIndex = (stepIndex + 1) % steps.count
+        stepIndex = targetIndex
+        let nextState = steps[targetIndex]
+        Task { @MainActor [weak self] in
             let content = ActivityContent(state: nextState, staleDate: nil)
             await activity.update(content)
-            self.status = "UPDATED:\(self.stepIndex)"
-            print("[UITestHarness] Advanced to step \(self.stepIndex): \(nextState.currentLine)")
+            guard let self, self.currentActivity?.id == activity.id else { return }
+            self.status = "UPDATED:\(targetIndex)"
+            print("[UITestHarness] Advanced to step \(targetIndex): \(nextState.currentLine)")
         }
     }
 
     public func endCurrentActivity() {
+        launchTask?.cancel()
+        launchTask = nil
         cyclingTask?.cancel()
         cyclingTask = nil
         endBackgroundTaskIfNeeded()
-        Task { @MainActor in
-            await self.endAllExistingActivities()
+        Task { @MainActor [weak self] in
+            await self?.endAllExistingActivities()
+            guard let self else { return }
             self.currentActivity = nil
             self.status = "ENDED"
             print("[UITestHarness] Ended Live Activity")
@@ -146,13 +162,14 @@ public final class UITestHarness: ObservableObject {
         endBackgroundTaskIfNeeded()
 
         // Keep background execution alive briefly while Dynamic Island is visible on Home Screen.
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "UITestCycling") { [weak self] in
-            Task { @MainActor in
-                self?.endBackgroundTaskIfNeeded()
-            }
+        let token = backgroundTaskToken
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: "UITestCycling") {
+            token.endIfNeeded()
         }
+        token.set(taskID)
 
-        let nanos = UInt64(max(0.5, intervalSeconds) * 1_000_000_000)
+        let clampedSeconds = intervalSeconds.isFinite ? min(60.0, max(0.5, intervalSeconds)) : 2.2
+        let nanos = UInt64(clampedSeconds * 1_000_000_000)
         cyclingTask = Task { @MainActor [weak self] in
             guard let self else { return }
             for idx in 1..<self.steps.count {
@@ -161,10 +178,11 @@ public final class UITestHarness: ObservableObject {
                 } catch {
                     return
                 }
-                guard let activity = self.currentActivity else { return }
+                guard !Task.isCancelled, let activity = self.currentActivity else { return }
                 let nextState = self.steps[idx]
                 let content = ActivityContent(state: nextState, staleDate: nil)
                 await activity.update(content)
+                guard !Task.isCancelled, self.currentActivity?.id == activity.id else { return }
                 self.stepIndex = idx
                 self.status = "UPDATED:\(idx)"
                 print("[UITestHarness] Cycled to step \(idx): \(nextState.currentLine)")
@@ -174,9 +192,31 @@ public final class UITestHarness: ObservableObject {
     }
 
     private func endBackgroundTaskIfNeeded() {
-        if backgroundTaskID != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTaskID)
-            backgroundTaskID = .invalid
+        backgroundTaskToken.endIfNeeded()
+    }
+
+    private final class BackgroundTaskToken: @unchecked Sendable {
+        private let lock = NSLock()
+        private var id: UIBackgroundTaskIdentifier = .invalid
+
+        func set(_ newID: UIBackgroundTaskIdentifier) {
+            lock.lock()
+            let previous = id
+            id = newID
+            lock.unlock()
+            if previous != .invalid {
+                UIApplication.shared.endBackgroundTask(previous)
+            }
+        }
+
+        func endIfNeeded() {
+            lock.lock()
+            let current = id
+            id = .invalid
+            lock.unlock()
+            if current != .invalid {
+                UIApplication.shared.endBackgroundTask(current)
+            }
         }
     }
 
@@ -274,12 +314,14 @@ public final class UITestHarness: ObservableObject {
             ]
 
         case "dynamic_island_cycling":
+            let track = overrideTrack ?? "Cycling Demo"
+            let artist = overrideArtist ?? "Aura"
             return [
                 LyricsActivityAttributes.ContentState(
                     currentLine: "第一句：風吹過城市的邊緣",
                     secondaryLine: "Line 1: Wind blows past the city edge",
-                    trackTitle: "Cycling Demo",
-                    artistName: "Aura",
+                    trackTitle: track,
+                    artistName: artist,
                     isPlaying: true,
                     progress: 0.15,
                     artworkPath: artworkPath,
@@ -289,8 +331,8 @@ public final class UITestHarness: ObservableObject {
                 LyricsActivityAttributes.ContentState(
                     currentLine: "第二句：霓虹倒映在濕潤的街道上",
                     secondaryLine: "Line 2: Neon reflects on wet streets",
-                    trackTitle: "Cycling Demo",
-                    artistName: "Aura",
+                    trackTitle: track,
+                    artistName: artist,
                     isPlaying: true,
                     progress: 0.35,
                     artworkPath: artworkPath,
@@ -300,8 +342,8 @@ public final class UITestHarness: ObservableObject {
                 LyricsActivityAttributes.ContentState(
                     currentLine: "第三句：A longer mixed line 測試動態切換與寬度變化",
                     secondaryLine: "Line 3: Testing push transition and width",
-                    trackTitle: "Cycling Demo",
-                    artistName: "Aura",
+                    trackTitle: track,
+                    artistName: artist,
                     isPlaying: true,
                     progress: 0.55,
                     artworkPath: artworkPath,
@@ -311,8 +353,8 @@ public final class UITestHarness: ObservableObject {
                 LyricsActivityAttributes.ContentState(
                     currentLine: "第四句：短句",
                     secondaryLine: "Line 4: Short",
-                    trackTitle: "Cycling Demo",
-                    artistName: "Aura",
+                    trackTitle: track,
+                    artistName: artist,
                     isPlaying: true,
                     progress: 0.75,
                     artworkPath: artworkPath,

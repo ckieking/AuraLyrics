@@ -48,7 +48,7 @@ final class DynamicIslandTests: BaseUITestCase {
                 advanceButton.tap()
                 let status = app.staticTexts["ui_test_status"]
                 let predicate = NSPredicate(format: "label == %@", "UPDATED:\(index)")
-                let exp = expectation(for: predicate, evaluatedWith: status)
+                let exp = XCTNSPredicateExpectation(predicate: predicate, object: status)
                 XCTAssertEqual(XCTWaiter.wait(for: [exp], timeout: 5), .completed)
                 Thread.sleep(forTimeInterval: 0.4)
             }

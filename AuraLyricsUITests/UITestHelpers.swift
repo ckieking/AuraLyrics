@@ -61,12 +61,13 @@ class BaseUITestCase: XCTestCase {
         XCTAssertTrue(status.waitForExistence(timeout: timeout), "Harness status label did not appear")
 
         let predicate = NSPredicate(format: "label != 'IDLE' AND label != 'STARTING'")
-        let exp = expectation(for: predicate, evaluatedWith: status)
+        let exp = XCTNSPredicateExpectation(predicate: predicate, object: status)
         let result = XCTWaiter.wait(for: [exp], timeout: timeout)
         XCTAssertEqual(result, .completed, "Live Activity did not leave STARTING state; current=\(status.label)")
 
         if status.label == "ERROR" {
-            let errorText = app.staticTexts["ui_test_error"].label
+            let errorElement = app.staticTexts["ui_test_error"]
+            let errorText = errorElement.exists ? errorElement.label : "Unknown error"
             XCTFail("Live Activity failed to start: \(errorText)")
         }
     }
