@@ -513,7 +513,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                     var steps: [(segmentIndex: Int, delaySec: TimeInterval)] = []
                     var prevMs = max(currentMs, segStartMs[initialIndex])
                     for sIdx in (initialIndex + 1)..<segments.count {
-                        let rawDeltaSec = Double(segStartMs[sIdx] - prevMs) / 1000.0
+                        let rawDeltaSec = (Double(segStartMs[sIdx]) - Double(prevMs)) / 1000.0
                         let clampedDelay: TimeInterval = rawDeltaSec.isFinite
                             ? min(max(rawDeltaSec, 0.25), 60.0)
                             : 0.25
@@ -762,9 +762,18 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         compactPagingTask = nil
 
         let compactBudget = 9.5
+        let alignedSyllables: [LyricSyllable]?
+        if let syllables = syllables,
+           !syllables.isEmpty,
+           syllables.map(\.text).joined().utf16.elementsEqual(line.utf16) {
+            alignedSyllables = syllables
+        } else {
+            alignedSyllables = nil
+        }
+
         let segments: [CompactLyricSegment]
         if isPlaying && !line.isEmpty {
-            if let syllables = syllables, !syllables.isEmpty {
+            if alignedSyllables != nil {
                 segments = Self.splitForCompactDynamicIsland(
                     line,
                     maxWeightedUnits: compactBudget,
@@ -787,7 +796,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         let schedule = Self.resolveSegmentStartDelays(
             sourceLine: line,
             segments: segments,
-            syllables: syllables,
+            syllables: alignedSyllables,
             lineStartTimeMs: lineStartTimeMs,
             currentPlaybackTimeSec: currentPlaybackTimeSec,
             nextLineIntervalSec: nextLineIntervalSec
