@@ -14,7 +14,7 @@
 >
 > 🌐 **官方網站：** [https://auralyrics.ckieking.me](https://auralyrics.ckieking.me)  
 > 📦 **社群軟體源（AltDirect 一鍵加入）：**  
->   - **穩定版本 (AuraLyrics · latest release)：** [一鍵加入軟體源](https://altdirect.app/?url=https://ckieking.github.io/AuraLyrics/apps.json)  
+>   - **穩定版本 (AuraLyrics · latest release)：** [一鍵加入軟體源](https://altdirect.app/?url=https://raw.githubusercontent.com/ckieking/AuraLyrics/main/docs/apps.json)  
 >   - **每晚建置版 (AuraLyrics(nightly) · latest build)：** [一鍵加入軟體源](https://altdirect.app/?url=https://github.com/ckieking/AuraLyrics/releases/download/nightly/apps-nightly.json)
 
 ---
@@ -51,7 +51,7 @@
 你可以透過 [AltDirect](https://altdirect.app/) 一鍵將 AuraLyrics 軟體源加入你使用的側載工具（LiveContainer、SideStore、AltStore、Feather 等）：
 
 - **穩定版本 (AuraLyrics · latest release)：**
-  [透過 AltDirect 一鍵加入軟體源](https://altdirect.app/?url=https://ckieking.github.io/AuraLyrics/apps.json)
+  [透過 AltDirect 一鍵加入軟體源](https://altdirect.app/?url=https://raw.githubusercontent.com/ckieking/AuraLyrics/main/docs/apps.json)
 - **每晚建置版 (AuraLyrics(nightly) · latest build)：**
   [透過 AltDirect 一鍵加入軟體源](https://altdirect.app/?url=https://github.com/ckieking/AuraLyrics/releases/download/nightly/apps-nightly.json)
 
