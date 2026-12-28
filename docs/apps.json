@@ -3,8 +3,8 @@
   "identifier": "com.ckieking.source",
   "subtitle": "latest release",
   "description": "Official AltStore / SideStore source for AuraLyrics and curated iOS tools, providing the latest stable releases and quick installation.",
-  "iconURL": "https://ckieking.github.io/AuraLyrics/assets/icon.png",
-  "website": "https://ckieking.github.io/AuraLyrics/",
+  "iconURL": "https://raw.githubusercontent.com/ckieking/AuraLyrics/main/docs/assets/icon.png",
+  "website": "https://auralyrics.ckieking.me",
   "apps": [
     {
       "name": "AuraLyrics",
@@ -16,9 +16,9 @@
       "versionDescription": "AuraLyrics v0.11.0-beta release featuring Apple Music playback tracking, interlude rhythm dots, Picture-in-Picture (PiP) floating window, and Dynamic Island Live Activities.",
       "downloadURL": "https://github.com/ckieking/AuraLyrics/releases/download/v0.11.0Beta/AuraLyrics-0.11.0-beta.ipa",
       "localizedDescription": "Dynamic lyrics application designed for iOS, featuring Apple Music playback tracking, Picture-in-Picture (PiP) floating window, and Dynamic Island Live Activities.",
-      "iconURL": "https://ckieking.github.io/AuraLyrics/assets/icon.png",
+      "iconURL": "https://raw.githubusercontent.com/ckieking/AuraLyrics/main/docs/assets/icon.png",
       "tintColor": "FF2D55",
-      "size": 1563772,
+      "size": 1589953,
       "minOSVersion": "18.0",
       "screenshotURLs": [
         "https://raw.githubusercontent.com/ckieking/AuraLyrics/main/AuraLyrics/Resources/AppIcon-Preview.png"
@@ -29,7 +29,7 @@
           "date": "2026-12-06T13:35:00Z",
           "downloadURL": "https://github.com/ckieking/AuraLyrics/releases/download/v0.11.0Beta/AuraLyrics-0.11.0-beta.ipa",
           "localizedDescription": "AuraLyrics v0.11.0-beta release featuring Apple Music playback tracking, interlude rhythm dots, Picture-in-Picture (PiP) floating window, and Dynamic Island Live Activities.",
-          "size": 1563772,
+          "size": 1589953,
           "minOSVersion": "18.0"
         }
       ]

@@ -14,7 +14,7 @@
 > 
 > 🌐 **Website:** [https://auralyrics.ckieking.me](https://auralyrics.ckieking.me)  
 > 📦 **Community Source (One-Click via AltDirect):**  
->   - **Stable Version (AuraLyrics · latest release):** [Add Source](https://altdirect.app/?url=https://ckieking.github.io/AuraLyrics/apps.json)  
+>   - **Stable Version (AuraLyrics · latest release):** [Add Source](https://altdirect.app/?url=https://raw.githubusercontent.com/ckieking/AuraLyrics/main/docs/apps.json)  
 >   - **Nightly Build (AuraLyrics(nightly) · latest build):** [Add Source](https://altdirect.app/?url=https://github.com/ckieking/AuraLyrics/releases/download/nightly/apps-nightly.json)
 
 ---
@@ -51,7 +51,7 @@
 You can easily add the AuraLyrics source repository to your favorite sideloading app (LiveContainer, SideStore, AltStore, Feather, etc.) with one click via [AltDirect](https://altdirect.app/):
 
 - **Stable Version (AuraLyrics · latest release):**
-  [Add Stable Source via AltDirect](https://altdirect.app/?url=https://ckieking.github.io/AuraLyrics/apps.json)
+  [Add Stable Source via AltDirect](https://altdirect.app/?url=https://raw.githubusercontent.com/ckieking/AuraLyrics/main/docs/apps.json)
 - **Nightly Build (AuraLyrics(nightly) · latest build):**
   [Add Nightly Source via AltDirect](https://altdirect.app/?url=https://github.com/ckieking/AuraLyrics/releases/download/nightly/apps-nightly.json)
 
