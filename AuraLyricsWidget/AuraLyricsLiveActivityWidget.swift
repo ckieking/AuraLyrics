@@ -75,9 +75,9 @@ public struct AuraLyricsLiveActivityWidget: Widget {
                     artworkPath: context.state.artworkPath
                 )
             } compactTrailing: {
-                // Compact trailing presentation with push animation.
+                // Compact trailing presentation with fixed typography and locked pill width.
                 CompactTrailingView(
-                    currentLine: context.isStale ? String(localized: "已暫停") : context.state.currentLine
+                    currentLine: context.isStale ? String(localized: "已暫停") : context.state.effectiveCompactLine
                 )
             } minimal: {
                 // Minimal presentation.
@@ -146,30 +146,42 @@ private struct CompactTrailingAdaptiveView: View {
     let currentLine: String
 
     var body: some View {
-        if isLimitedInWidth {
-            Image(systemName: "waveform")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(.pink)
-                .padding(.trailing, 4)
-        } else {
-            CompactTrailingLyricsText(currentLine: currentLine)
-        }
+        CompactTrailingLyricsText(
+            currentLine: currentLine,
+            isLimitedWidth: isLimitedInWidth
+        )
     }
 }
 
 private struct CompactTrailingLyricsText: View {
     let currentLine: String
+    var isLimitedWidth: Bool = false
+
+    private var widthTemplate: String {
+        String(repeating: "\u{3000}", count: isLimitedWidth ? 4 : 5)
+    }
 
     var body: some View {
-        Text(currentLine)
-            .id(currentLine)
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
-            .foregroundColor(.white)
+        let font = Font.system(size: isLimitedWidth ? 10.0 : 10.5, weight: .semibold, design: .rounded)
+        Text(widthTemplate)
+            .font(font)
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .padding(.trailing, 4)
-            .transition(.push(from: .bottom))
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: currentLine)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay(alignment: .leading) {
+                Text(currentLine)
+                    .id(currentLine)
+                    .font(font)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(isLimitedWidth ? 0.8 : 0.85)
+                    .allowsTightening(true)
+                    .truncationMode(.tail)
+                    .transition(.opacity)
+            }
+            .animation(.easeInOut(duration: 0.18), value: currentLine)
+            .clipped()
+            .padding(.trailing, isLimitedWidth ? 2 : 3)
     }
 }
 

@@ -91,14 +91,9 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
-      - name: Resolve and Boot Simulator
+      - name: Resolve Simulator
         env:
           REQUESTED_DEVICE: ${{ inputs.device }}
-          APPEARANCE: ${{ inputs.appearance }}
-          GIT_SHA: ${{ github.sha }}
-          GIT_REF: ${{ github.ref }}
-          TEST_FILTER: ${{ inputs.test_filter }}
-          RECORD_VIDEO: ${{ inputs.record_video }}
         run: |
           python3 - << 'EOF'
           import json
@@ -149,6 +144,14 @@ jobs:
               env_file.write(f"SIM_RUNTIME={runtime}\n")
           EOF
 
+      - name: Boot Simulator
+        env:
+          APPEARANCE: ${{ inputs.appearance }}
+          GIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref }}
+          TEST_FILTER: ${{ inputs.test_filter }}
+          RECORD_VIDEO: ${{ inputs.record_video }}
+        run: |
           xcrun simctl boot "$SIM_UDID" || true
           xcrun simctl bootstatus "$SIM_UDID" -b
           xcrun simctl ui "$SIM_UDID" appearance "$APPEARANCE" || true
