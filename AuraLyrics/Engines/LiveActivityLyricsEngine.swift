@@ -345,7 +345,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
 
         for candidateK in kMin...maxK {
             let idealWidth = full.visualWeight / Double(candidateK)
-            let minChunkWeight = min(3.5, idealWidth * 0.45)
+            let minChunkWeight = min(4.0, idealWidth * 0.50)
 
             var dp = [[Double]](repeating: [Double](repeating: inf, count: n + 1), count: candidateK + 1)
             var parent = [[Int]](repeating: [Int](repeating: 0, count: n + 1), count: candidateK + 1)
@@ -368,10 +368,10 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                             cost += 400.0
                         }
                         if segWidth < minChunkWeight {
-                            cost += 60.0
+                            cost += 90.0
                         }
                         if tokens[j - 1].endsWithPunctuation {
-                            cost -= 4.0
+                            cost -= 12.0
                         }
                         let totalCost = prevCost + cost
                         if totalCost < dp[k][j] {
@@ -511,14 +511,14 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                     }
 
                     var steps: [(segmentIndex: Int, delaySec: TimeInterval)] = []
-                    var prevMs = max(currentMs, segStartMs[initialIndex])
+                    var scheduledMs = Double(max(currentMs, segStartMs[initialIndex]))
                     for sIdx in (initialIndex + 1)..<segments.count {
-                        let rawDeltaSec = (Double(segStartMs[sIdx]) - Double(prevMs)) / 1000.0
+                        let rawDeltaSec = (Double(segStartMs[sIdx]) - scheduledMs) / 1000.0
                         let clampedDelay: TimeInterval = rawDeltaSec.isFinite
-                            ? min(max(rawDeltaSec, 0.25), 60.0)
-                            : 0.25
+                            ? min(max(rawDeltaSec, 0.45), 60.0)
+                            : 0.45
                         steps.append((segmentIndex: sIdx, delaySec: clampedDelay))
-                        prevMs = max(prevMs, segStartMs[sIdx])
+                        scheduledMs += clampedDelay * 1000.0
                     }
                     return (initialIndex, steps)
                 }
@@ -761,7 +761,7 @@ public final class LiveActivityLyricsEngine: ObservableObject {
         compactPagingTask?.cancel()
         compactPagingTask = nil
 
-        let compactBudget = 8.0
+        let compactBudget = 10.0
         let alignedSyllables: [LyricSyllable]?
         let segments: [CompactLyricSegment]
         if isPlaying && !line.isEmpty {
@@ -776,8 +776,8 @@ public final class LiveActivityLyricsEngine: ObservableObject {
                 )
             } else {
                 alignedSyllables = nil
-                if let interval = nextLineIntervalSec, interval.isFinite, interval >= 1.4 {
-                    let maxSegs = min(6, max(1, Int((min(interval, 60.0) + 1e-9) / 0.7)))
+                if let interval = nextLineIntervalSec, interval.isFinite, interval >= 1.7 {
+                    let maxSegs = min(6, max(1, Int((min(interval, 60.0) + 1e-9) / 0.85)))
                     segments = Self.splitForCompactDynamicIsland(
                         line,
                         maxWeightedUnits: compactBudget,

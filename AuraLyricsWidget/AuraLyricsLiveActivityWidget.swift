@@ -174,7 +174,7 @@ private struct CompactTrailingLyricsText: View {
                     .font(font)
                     .foregroundColor(.white)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(isLimitedWidth ? 0.8 : 0.85)
                     .allowsTightening(true)
                     .truncationMode(.tail)
                     .transition(.opacity)
