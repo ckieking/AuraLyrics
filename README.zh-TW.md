@@ -173,6 +173,6 @@ AuraLyrics 是一個由個人獨立維護的非商業開源專案。如果你喜
 
 ## 開源授權 (License)
 
-Copyright (c) 2026 ckieking and AuraLyrics Contributors.
+Copyright (c) 2026-2027 ckieking and AuraLyrics Contributors.
 
 本專案採 [Mozilla Public License 2.0 (MPL-2.0)](./LICENSE) 授權條款開源發布。
